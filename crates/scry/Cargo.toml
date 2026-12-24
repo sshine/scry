@@ -1,0 +1,28 @@
+[package]
+name = "scry"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "A small Rust drop-in replacement for skopeo"
+readme = "../../README.md"
+keywords = ["containers", "oci", "registry", "skopeo", "cli"]
+categories = ["command-line-utilities"]
+
+[lints]
+workspace = true
+
+[dependencies]
+scry-core = { path = "../scry-core" }
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+tempfile.workspace = true
+assert_cmd.workspace = true
+predicates.workspace = true
+scry-test-support = { path = "../scry-test-support" }

@@ -1,0 +1,35 @@
+[package]
+name = "scry-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Core image/registry/transport implementation for scry"
+readme = "../../README.md"
+
+[lints]
+workspace = true
+
+[dependencies]
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+sha2.workspace = true
+hex.workspace = true
+base64.workspace = true
+flate2.workspace = true
+zstd.workspace = true
+tar.workspace = true
+regex.workspace = true
+semver.workspace = true
+pgp.workspace = true
+sigstore.workspace = true
+josekit.workspace = true
+openssl.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+serde_json.workspace = true

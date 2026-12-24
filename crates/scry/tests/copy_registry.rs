@@ -423,7 +423,7 @@ async fn local_to_local_requires_known_transport_and_does_not_need_auth() {
     let src_dir = tmp.path().join("src");
     image.write_dir(&src_dir).unwrap();
     let out_dir = tmp.path().join("dst");
-    // No --insecure-policy should not affect local copies in this build.
+    // Local copies still load the configured trust policy (permissive in tests).
     let out = run_async(&[
         "copy",
         &format!("dir:{}", src_dir.display()),

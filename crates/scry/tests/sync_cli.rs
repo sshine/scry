@@ -43,6 +43,13 @@ async fn run_scry(home: &Path, command_args: Vec<String>) -> Output {
         command
             .env_remove("REGISTRY_AUTH_FILE")
             .env_remove("DOCKER_CONFIG")
+            .env(
+                "CONTAINERS_POLICY_JSON",
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/insecure-policy.json"
+                ),
+            )
             .env("HOME", &home)
             .env("XDG_RUNTIME_DIR", &home)
             .env("XDG_CONFIG_HOME", home.join(".config"))

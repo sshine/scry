@@ -55,7 +55,13 @@ fn run_scry(home: &Path, args: &[String], envs: &[(&str, &str)]) -> Output {
         .env("XDG_CONFIG_HOME", home.join(".config"))
         .env_remove("REGISTRY_AUTH_FILE")
         .env_remove("DOCKER_CONFIG")
-        .env_remove("CONTAINERS_POLICY_JSON")
+        .env(
+            "CONTAINERS_POLICY_JSON",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/insecure-policy.json"
+            ),
+        )
         .env_remove("CONTAINERS_REGISTRIES_CONF")
         .env_remove("CONTAINERS_REGISTRIES_CONF_OVERRIDE")
         .env_remove("GNUPGHOME");

@@ -14,7 +14,14 @@ use std::process::Output;
 pub fn scry_cmd() -> Command {
     let mut cmd = Command::cargo_bin("scry").expect("scry binary");
     cmd.env_remove("REGISTRY_AUTH_FILE")
-        .env_remove("DOCKER_CONFIG");
+        .env_remove("DOCKER_CONFIG")
+        .env(
+            "CONTAINERS_POLICY_JSON",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/insecure-policy.json"
+            ),
+        );
     cmd
 }
 
@@ -137,6 +144,13 @@ pub async fn run_async_stdin(args: &[&str], stdin_data: &str) -> Output {
             .env("XDG_CONFIG_HOME", home.path().join(".config"))
             .env_remove("REGISTRY_AUTH_FILE")
             .env_remove("DOCKER_CONFIG")
+            .env(
+                "CONTAINERS_POLICY_JSON",
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/insecure-policy.json"
+                ),
+            )
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

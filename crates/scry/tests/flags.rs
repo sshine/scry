@@ -35,6 +35,13 @@ async fn run_process_with_deadline(
         .env("XDG_CONFIG_HOME", home.path().join(".config"))
         .env_remove("REGISTRY_AUTH_FILE")
         .env_remove("DOCKER_CONFIG")
+        .env(
+            "CONTAINERS_POLICY_JSON",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/insecure-policy.json"
+            ),
+        )
         .arg0("scry")
         .args(args)
         .stdin(std::process::Stdio::null())

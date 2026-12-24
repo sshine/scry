@@ -228,7 +228,7 @@ async fn read_request(socket: &mut TcpStream) -> std::io::Result<Option<Request>
             headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_string());
         }
     }
-    let mut raw_body = buf[header_end..].to_vec();
+    let mut raw_body = buf[header_end + 4..].to_vec();
     if headers
         .get("transfer-encoding")
         .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"))
@@ -562,7 +562,8 @@ async fn handle_request(
             }
             _ => error_response(405, "UNSUPPORTED", "method not allowed"),
         }
-    } else if let Some(digest) = rest.strip_prefix("/blobs/") {
+    } else if rest.starts_with("/blobs/") && !rest.starts_with("/blobs/uploads/") {
+        let digest = rest.strip_prefix("/blobs/").unwrap_or_default();
         match method {
             "GET" | "HEAD" => {
                 let inner = state.inner.lock().expect("lock");

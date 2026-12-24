@@ -1,6 +1,8 @@
 use crate::error::{CliError, CliResult};
 use serde_json::Value;
 
+const GO_TIME_MARKER_KEY: &str = "__scry_go_time__";
+
 /// Render the subset of Go templates supported by `skopeo inspect --format`.
 ///
 /// Supported forms:
@@ -15,14 +17,15 @@ use serde_json::Value;
 /// This intentionally stays dependency-free; it covers the templates shown in
 /// skopeo's documentation and system tests.
 pub fn render(format: &str, data: &Value) -> CliResult<String> {
+    let data = wrap_go_time_fields(data);
     let mut out = String::new();
     let mut format = format.replace("\\t", "\t").replace("\\n", "\n");
     if !format.ends_with('\n') {
         format.push('\n');
     }
     let mut ctx = RenderContext {
-        root: data,
-        current: data,
+        root: &data,
+        current: &data,
     };
     render_segment(&format, &mut ctx, &mut out, &[])?;
     Ok(out)
@@ -31,6 +34,160 @@ pub fn render(format: &str, data: &Value) -> CliResult<String> {
 struct RenderContext<'a> {
     root: &'a Value,
     current: &'a Value,
+}
+
+struct ParsedGoTime {
+    rfc3339: String,
+    go_string: String,
+}
+
+fn parse_go_time(input: &str) -> Option<ParsedGoTime> {
+    let (date, rest) = input.split_once('T')?;
+    if date.len() != 10
+        || !date.bytes().enumerate().all(|(index, byte)| {
+            if index == 4 || index == 7 {
+                byte == b'-'
+            } else {
+                byte.is_ascii_digit()
+            }
+        })
+    {
+        return None;
+    }
+
+    let (clock, zone) = if let Some(clock) = rest.strip_suffix('Z') {
+        (clock, "Z")
+    } else {
+        let zone_start = rest.rfind(['+', '-'])?;
+        (&rest[..zone_start], &rest[zone_start..])
+    };
+
+    let (whole_clock, fraction) = match clock.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (clock, None),
+    };
+    if whole_clock.len() != 8
+        || !whole_clock.bytes().enumerate().all(|(index, byte)| {
+            if index == 2 || index == 5 {
+                byte == b':'
+            } else {
+                byte.is_ascii_digit()
+            }
+        })
+    {
+        return None;
+    }
+
+    let time = match fraction {
+        Some(fraction) => {
+            if fraction.is_empty() || !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+            let trimmed = fraction.trim_end_matches('0');
+            if trimmed.is_empty() {
+                whole_clock.to_string()
+            } else {
+                format!("{whole_clock}.{trimmed}")
+            }
+        }
+        None => whole_clock.to_string(),
+    };
+
+    let (offset, zone_name) = if zone == "Z" {
+        ("+0000".to_string(), "UTC".to_string())
+    } else {
+        let bytes = zone.as_bytes();
+        if bytes.len() != 6
+            || !matches!(bytes[0], b'+' | b'-')
+            || bytes[3] != b':'
+            || !bytes[1..3].iter().all(|byte| byte.is_ascii_digit())
+            || !bytes[4..6].iter().all(|byte| byte.is_ascii_digit())
+        {
+            return None;
+        }
+        let offset = format!("{}{}", &zone[..3], &zone[4..6]);
+        (offset.clone(), offset)
+    };
+
+    Some(ParsedGoTime {
+        rfc3339: format!("{date}T{time}{zone}"),
+        go_string: format!("{date} {time} {offset} {zone_name}"),
+    })
+}
+
+fn go_time_marker(rfc3339: &str) -> Option<Value> {
+    let parsed = parse_go_time(rfc3339)?;
+    let mut marker = serde_json::Map::new();
+    marker.insert(
+        GO_TIME_MARKER_KEY.to_string(),
+        Value::String(parsed.rfc3339),
+    );
+    Some(Value::Object(marker))
+}
+
+fn go_time_marker_value(value: &Value) -> Option<&str> {
+    let obj = value.as_object()?;
+    if obj.len() != 1 {
+        return None;
+    }
+    obj.get(GO_TIME_MARKER_KEY)?.as_str()
+}
+
+fn go_time_display(value: &Value) -> Option<String> {
+    let time = go_time_marker_value(value)?;
+    Some(
+        parse_go_time(time)
+            .map(|parsed| parsed.go_string)
+            .unwrap_or_else(|| time.to_string()),
+    )
+}
+
+fn wrap_go_time_fields(data: &Value) -> Value {
+    let Some(obj) = data.as_object() else {
+        return data.clone();
+    };
+    let mut out = obj.clone();
+    if let Some(created) = obj.get("Created").and_then(Value::as_str)
+        && let Some(marker) = go_time_marker(created)
+    {
+        out.insert("Created".to_string(), marker);
+    }
+    if let Some(history) = obj.get("History").and_then(Value::as_array) {
+        let wrapped = history
+            .iter()
+            .map(|entry| {
+                let Some(entry_obj) = entry.as_object() else {
+                    return entry.clone();
+                };
+                let Some(created) = entry_obj.get("Created").and_then(Value::as_str) else {
+                    return entry.clone();
+                };
+                let Some(marker) = go_time_marker(created) else {
+                    return entry.clone();
+                };
+                let mut item = entry_obj.clone();
+                item.insert("Created".to_string(), marker);
+                Value::Object(item)
+            })
+            .collect();
+        out.insert("History".to_string(), Value::Array(wrapped));
+    }
+    Value::Object(out)
+}
+
+fn unwrap_go_times(value: &Value) -> Value {
+    if let Some(time) = go_time_marker_value(value) {
+        return Value::String(time.to_string());
+    }
+    match value {
+        Value::Array(items) => Value::Array(items.iter().map(unwrap_go_times).collect()),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(key, value)| (key.clone(), unwrap_go_times(value)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
 }
 
 fn render_segment(
@@ -60,18 +217,20 @@ fn render_segment(
 
         if let Some(cond) = action.strip_prefix("if ") {
             let cond = cond.trim();
-            let (inner, after) = extract_block(rest, "if")?;
+            let block = extract_block(rest, "if")?;
             let truthy = eval_condition(cond, ctx)?;
             if truthy {
-                render_segment(inner, ctx, out, &["end"])?;
+                render_segment(block.body, ctx, out, &["end"])?;
+            } else if let Some(alternative) = block.alternative {
+                render_segment(alternative, ctx, out, &["end"])?;
             }
-            rest = after;
+            rest = block.rest;
             continue;
         }
 
         if let Some(expr) = action.strip_prefix("range ") {
             let expr = expr.trim();
-            let (inner, after) = extract_block(rest, "range")?;
+            let block = extract_block(rest, "range")?;
             let value = eval_expr(expr, ctx)?;
             match value {
                 Value::Array(items) => {
@@ -80,7 +239,7 @@ fn render_segment(
                             root: ctx.root,
                             current: &item,
                         };
-                        render_segment(inner, &mut child, out, &["end"])?;
+                        render_segment(block.body, &mut child, out, &["end"])?;
                     }
                 }
                 Value::Object(map) => {
@@ -89,7 +248,7 @@ fn render_segment(
                             root: ctx.root,
                             current: &item,
                         };
-                        render_segment(inner, &mut child, out, &["end"])?;
+                        render_segment(block.body, &mut child, out, &["end"])?;
                     }
                 }
                 Value::Null => {}
@@ -98,10 +257,10 @@ fn render_segment(
                         root: ctx.root,
                         current: &other,
                     };
-                    render_segment(inner, &mut child, out, &["end"])?;
+                    render_segment(block.body, &mut child, out, &["end"])?;
                 }
             }
-            rest = after;
+            rest = block.rest;
             continue;
         }
 
@@ -111,28 +270,57 @@ fn render_segment(
     Ok(())
 }
 
-fn extract_block<'a>(input: &'a str, kind: &str) -> CliResult<(&'a str, &'a str)> {
+struct TemplateBlock<'a> {
+    body: &'a str,
+    alternative: Option<&'a str>,
+    rest: &'a str,
+}
+
+fn extract_block<'a>(input: &'a str, kind: &str) -> CliResult<TemplateBlock<'a>> {
     let mut depth = 1usize;
     let mut search = input;
     let mut offset = 0usize;
+    let mut else_span: Option<(usize, usize)> = None;
     while let Some(pos) = search.find("{{") {
         let after = &search[pos + 2..];
         let Some(close) = after.find("}}") else {
             return Err(CliError::new("template: unclosed action"));
         };
         let action = after[..close].trim();
-        let end_pos = offset + pos + 2 + close + 2;
-        if action.starts_with("if ") || action.starts_with("range ") || action.starts_with("with ") {
+        let action_start = offset + pos;
+        let action_end = action_start + 2 + close + 2;
+        if action.starts_with("if ") || action.starts_with("range ") || action.starts_with("with ")
+        {
             depth += 1;
+        } else if action == "else" {
+            if depth == 1 && kind == "if" {
+                if else_span.is_some() {
+                    return Err(CliError::new("template: multiple else clauses"));
+                }
+                else_span = Some((action_start, action_end));
+            } else if depth == 1 {
+                return Err(CliError::new(format!(
+                    "template: unexpected else in {kind}"
+                )));
+            }
         } else if action == "end" {
             depth -= 1;
             if depth == 0 {
-                let inner = &input[..offset + pos];
-                let rest = &input[end_pos..];
-                return Ok((inner, rest));
+                if let Some((else_start, after_else)) = else_span {
+                    return Ok(TemplateBlock {
+                        body: &input[..else_start],
+                        alternative: Some(&input[after_else..action_start]),
+                        rest: &input[action_end..],
+                    });
+                }
+                return Ok(TemplateBlock {
+                    body: &input[..action_start],
+                    alternative: None,
+                    rest: &input[action_end..],
+                });
             }
         }
-        offset = end_pos;
+        offset = action_end;
         search = &input[offset..];
     }
     Err(CliError::new(format!(
@@ -152,6 +340,9 @@ fn render_action(action: &str, ctx: &RenderContext<'_>, out: &mut String) -> Cli
 /// Approximates Go's `fmt.Sprint` formatting used by `text/template` for
 /// non-string values (slices print as `[a b]`, maps as `map[k:v]`).
 fn go_sprint(value: &Value) -> String {
+    if let Some(time) = go_time_display(value) {
+        return time;
+    }
     match value {
         Value::String(s) => s.clone(),
         Value::Null => "<nil>".to_string(),
@@ -187,6 +378,9 @@ fn eval_condition(cond: &str, ctx: &RenderContext<'_>) -> CliResult<bool> {
         }
     }
     let value = eval_expr(cond, ctx)?;
+    if let Some(time) = go_time_marker_value(&value) {
+        return Ok(!time.is_empty());
+    }
     Ok(match value {
         Value::Null => false,
         Value::Bool(b) => b,
@@ -217,7 +411,9 @@ fn eval_expr(expr: &str, ctx: &RenderContext<'_>) -> CliResult<Value> {
             "template: can't evaluate field {rest} in type interface {{}}"
         )));
     }
-    if (expr.starts_with('"') && expr.ends_with('"')) || (expr.starts_with('\'') && expr.ends_with('\'')) {
+    if (expr.starts_with('"') && expr.ends_with('"'))
+        || (expr.starts_with('\'') && expr.ends_with('\''))
+    {
         return Ok(Value::String(expr[1..expr.len() - 1].to_string()));
     }
     if expr == "true" {
@@ -241,12 +437,15 @@ fn eval_expr(expr: &str, ctx: &RenderContext<'_>) -> CliResult<Value> {
         .collect::<CliResult<Vec<_>>>()?;
     match func.as_str() {
         "json" => {
-            let v = args.first().cloned().unwrap_or(Value::Null);
-            let mut s = serde_json::to_string(&v)
-                .map_err(|e| CliError::new(format!("template: {e}")))?;
+            let v = args.first().map(unwrap_go_times).unwrap_or(Value::Null);
+            let mut s =
+                serde_json::to_string(&v).map_err(|e| CliError::new(format!("template: {e}")))?;
             // Go's json encoder escapes <, > and & by default, but report.json
             // disables HTML escaping.
-            s = s.replace("\\u003c", "<").replace("\\u003e", ">").replace("\\u0026", "&");
+            s = s
+                .replace("\\u003c", "<")
+                .replace("\\u003e", ">")
+                .replace("\\u0026", "&");
             Ok(Value::String(s))
         }
         "join" => {
@@ -259,9 +458,15 @@ fn eval_expr(expr: &str, ctx: &RenderContext<'_>) -> CliResult<Value> {
             let joined = match v {
                 Value::Array(items) => items
                     .iter()
-                    .map(|item| match item {
-                        Value::String(s) => s.clone(),
-                        other => other.to_string(),
+                    .map(|item| {
+                        if go_time_marker_value(item).is_some() {
+                            value_to_string(item)
+                        } else {
+                            match item {
+                                Value::String(s) => s.clone(),
+                                other => other.to_string(),
+                            }
+                        }
                     })
                     .collect::<Vec<_>>()
                     .join(&sep),
@@ -282,7 +487,9 @@ fn eval_expr(expr: &str, ctx: &RenderContext<'_>) -> CliResult<Value> {
                 .unwrap_or(" ")
                 .to_string();
             Ok(Value::Array(
-                s.split(&sep).map(|part| Value::String(part.to_string())).collect(),
+                s.split(&sep)
+                    .map(|part| Value::String(part.to_string()))
+                    .collect(),
             ))
         }
         "lower" => Ok(Value::String(
@@ -361,6 +568,9 @@ fn eval_expr(expr: &str, ctx: &RenderContext<'_>) -> CliResult<Value> {
 }
 
 fn value_to_string(v: &Value) -> String {
+    if let Some(time) = go_time_display(v) {
+        return time;
+    }
     match v {
         Value::String(s) => s.clone(),
         Value::Null => String::new(),

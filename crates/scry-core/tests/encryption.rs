@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 use std::collections::BTreeMap;
 
 use base64::Engine as _;
@@ -307,10 +309,7 @@ fn descriptor_and_manifest_helpers() {
     let encrypted = encrypt_layer(&enc, PLAINTEXT, &plain_desc).unwrap();
     let enc_desc = encrypted_descriptor(&plain_desc, &encrypted).unwrap();
     assert!(is_encrypted_media_type(&enc_desc.media_type));
-    assert_eq!(
-        enc_desc.media_type,
-        encrypt_media_type(MEDIA_TYPE).unwrap()
-    );
+    assert_eq!(enc_desc.media_type, encrypt_media_type(MEDIA_TYPE).unwrap());
     assert_eq!(
         decrypt_media_type(&enc_desc.media_type).unwrap(),
         MEDIA_TYPE
@@ -333,7 +332,12 @@ fn descriptor_and_manifest_helpers() {
 
     let dec_desc = decrypted_descriptor(&enc_desc, PLAINTEXT).unwrap();
     assert_eq!(dec_desc.media_type, MEDIA_TYPE);
-    assert!(!dec_desc.annotations.keys().any(|k| k.starts_with("org.opencontainers.image.enc.")));
+    assert!(
+        !dec_desc
+            .annotations
+            .keys()
+            .any(|k| k.starts_with("org.opencontainers.image.enc."))
+    );
     let mut annotations = BTreeMap::new();
     annotations.insert("org.opencontainers.image.enc.keys.jwe".into(), "x".into());
     annotations.insert("other".into(), "y".into());

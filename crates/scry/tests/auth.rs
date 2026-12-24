@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 mod common;
 use std::fs;
 
@@ -44,16 +46,12 @@ async fn login_get_login_logout_basic_roundtrip() {
         basic_auth_value("alice", "secret"),
         "auth file: {file}"
     );
-    assert_eq!(decode_basic_auth(entry["auth"].as_str().unwrap()), "alice:secret");
+    assert_eq!(
+        decode_basic_auth(entry["auth"].as_str().unwrap()),
+        "alice:secret"
+    );
 
-    let out = run_async(&[
-        "login",
-        "--authfile",
-        auth,
-        "--get-login",
-        &reg.addr,
-    ])
-    .await;
+    let out = run_async(&["login", "--authfile", auth, "--get-login", &reg.addr]).await;
     assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
     assert_eq!(stdout(&out), "alice\n");
 
@@ -163,7 +161,10 @@ async fn login_reuses_valid_existing_credentials() {
     assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
     let text = stdout(&out);
     assert!(
-        text.contains(&format!("Authenticating with existing credentials for {}", reg.addr)),
+        text.contains(&format!(
+            "Authenticating with existing credentials for {}",
+            reg.addr
+        )),
         "stdout: {text}"
     );
     assert!(
@@ -351,7 +352,10 @@ async fn logout_all_and_missing_registry_errors() {
 
     let out = run_async(&["logout", "--authfile", auth, "--all"]).await;
     assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
-    assert_eq!(stdout(&out), "Removed login credentials for all registries\n");
+    assert_eq!(
+        stdout(&out),
+        "Removed login credentials for all registries\n"
+    );
     assert_eq!(read_auth_file(&authfile)["auths"], serde_json::json!({}));
 
     let out = run_async(&["login"]).await;
@@ -444,7 +448,14 @@ async fn copy_credential_flag_conflicts_are_rejected() {
             "username and no-creds cannot be specified at the same time",
         ),
         (
-            vec!["--src-creds", "a:b", "--src-username", "alice", "--src-password", "x"],
+            vec![
+                "--src-creds",
+                "a:b",
+                "--src-username",
+                "alice",
+                "--src-password",
+                "x",
+            ],
             "creds and username cannot be specified at the same time",
         ),
         (
@@ -481,7 +492,9 @@ fn sync_login_help_and_missing_args_synchronous_smoke() {
     // A small synchronous smoke check that assert_cmd-based helpers work too.
     let out = run_sync(&["login"]);
     assert_eq!(out.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("please provide a registry to log in to"));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("please provide a registry to log in to")
+    );
     let out = run_sync(&["--version"]);
     assert_eq!(out.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&out.stdout).starts_with("scry version "));

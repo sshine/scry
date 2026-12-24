@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 mod common;
 use common::{code, json_stdout, run_async, stderr, stdout};
 use scry_test_support::fake_registry::{AuthMode, FakeRegistry};
@@ -8,22 +10,36 @@ async fn list_tags_docker_registry_sorted_after_seeding() {
     let reg = FakeRegistry::start(AuthMode::None).await;
     let image = FixtureImage::single("latest", b"list-tags", true);
     reg.state.seed(&image, "demo", "latest");
-    reg.state
-        .put_manifest("demo", "v1", &image.manifest_media_type, image.manifest.clone());
-    reg.state
-        .put_manifest("demo", "alpha", &image.manifest_media_type, image.manifest.clone());
+    reg.state.put_manifest(
+        "demo",
+        "v1",
+        &image.manifest_media_type,
+        image.manifest.clone(),
+    );
+    reg.state.put_manifest(
+        "demo",
+        "alpha",
+        &image.manifest_media_type,
+        image.manifest.clone(),
+    );
     let url = format!("docker://{}/demo", reg.addr);
 
     let out = run_async(&["list-tags", "--tls-verify=false", &url]).await;
     assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
     assert!(stderr(&out).is_empty());
     let text = stdout(&out);
-    assert!(text.starts_with("{\n    \"Repository\": \"demo\","), "stdout: {text}");
+    assert!(
+        text.starts_with(&format!("{{\n    \"Repository\": \"{}/demo\",", reg.addr)),
+        "stdout: {text}"
+    );
     assert!(text.ends_with("\n"));
     let v = json_stdout(&out);
     assert_eq!(
         v,
-        serde_json::json!({"Repository": "demo", "Tags": ["alpha", "latest", "v1"]})
+        serde_json::json!({
+            "Repository": format!("{}/demo", reg.addr),
+            "Tags": ["alpha", "latest", "v1"]
+        })
     );
 }
 
@@ -32,13 +48,17 @@ async fn list_tags_docker_nested_repository() {
     let reg = FakeRegistry::start(AuthMode::None).await;
     let image = FixtureImage::single("latest", b"nested-repo", true);
     reg.state.seed(&image, "team/app", "latest");
-    reg.state
-        .put_manifest("team/app", "v2", &image.manifest_media_type, image.manifest.clone());
+    reg.state.put_manifest(
+        "team/app",
+        "v2",
+        &image.manifest_media_type,
+        image.manifest.clone(),
+    );
     let url = format!("docker://{}/team/app", reg.addr);
     let out = run_async(&["list-tags", "--tls-verify=false", &url]).await;
     assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
     let v = json_stdout(&out);
-    assert_eq!(v["Repository"], "team/app");
+    assert_eq!(v["Repository"], format!("{}/team/app", reg.addr));
     assert_eq!(v["Tags"], serde_json::json!(["latest", "v2"]));
 }
 
@@ -92,7 +112,11 @@ async fn list_tags_docker_basic_and_bearer_auth() {
     ])
     .await;
     assert_eq!(code(&out), 1);
-    assert!(stderr(&out).starts_with("Error: "), "stderr: {}", stderr(&out));
+    assert!(
+        stderr(&out).starts_with("Error: "),
+        "stderr: {}",
+        stderr(&out)
+    );
 
     let bearer = FakeRegistry::start(AuthMode::Bearer {
         username: "alice".into(),

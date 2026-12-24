@@ -19,8 +19,9 @@ use async_trait::async_trait;
 use crate::digest::Digest;
 use crate::error::{Error, Result};
 use crate::manifest::{
-    ANNOTATION_REF_NAME, Descriptor, ImageIndex, ManifestKind, OCI_INDEX_MEDIA_TYPE,
-    OCI_MANIFEST_MEDIA_TYPE, RawManifest,
+    ANNOTATION_REF_NAME, DOCKER_V1_MANIFEST_MEDIA_TYPE, DOCKER_V1_SIGNED_MANIFEST_MEDIA_TYPE,
+    Descriptor, ImageIndex, ManifestKind, OCI_INDEX_MEDIA_TYPE, OCI_MANIFEST_MEDIA_TYPE,
+    RawManifest,
 };
 use crate::reference::{ImageReference, ReferenceSpec};
 
@@ -41,17 +42,40 @@ pub(crate) fn blob_path(root: &Path, shared: Option<&Path>, digest: &Digest) -> 
     }
 }
 
-pub(crate) fn read_blob(root: &Path, shared: Option<&Path>, digest: &Digest) -> Result<Vec<u8>> {
+pub(crate) fn read_raw_blob(
+    root: &Path,
+    shared: Option<&Path>,
+    digest: &Digest,
+) -> Result<Vec<u8>> {
     let path = blob_path(root, shared, digest);
-    let data = fs::read(&path).map_err(|e| {
+    fs::read(&path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             Error::BlobNotFound(format!("blob {digest} not found at {}", path.display()))
         } else {
             Error::Other(format!("open {}: {e}", path.display()))
         }
-    })?;
+    })
+}
+
+pub(crate) fn read_blob(root: &Path, shared: Option<&Path>, digest: &Digest) -> Result<Vec<u8>> {
+    let data = read_raw_blob(root, shared, digest)?;
     verify_blob_digest(digest, &data)?;
     Ok(data)
+}
+
+pub(crate) fn write_raw_blob(
+    root: &Path,
+    shared: Option<&Path>,
+    digest: &Digest,
+    data: &[u8],
+) -> Result<()> {
+    let path = blob_path(root, shared, digest);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(&path, data)
+        .map_err(|e| Error::Other(format!("writing blob {}: {e}", path.display())))?;
+    Ok(())
 }
 
 pub(crate) fn write_blob(
@@ -61,13 +85,53 @@ pub(crate) fn write_blob(
     data: &[u8],
 ) -> Result<()> {
     verify_blob_digest(digest, data)?;
-    let path = blob_path(root, shared, digest);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+    write_raw_blob(root, shared, digest, data)
+}
+
+/// Read a manifest blob. Signed Docker schema 1 manifests are stored under
+/// their payload digest, which is not the SHA-256 of the raw signed bytes.
+pub(crate) fn read_manifest_blob(
+    root: &Path,
+    shared: Option<&Path>,
+    digest: &Digest,
+    media_type: Option<&str>,
+) -> Result<Vec<u8>> {
+    if media_type == Some(DOCKER_V1_SIGNED_MANIFEST_MEDIA_TYPE) {
+        read_raw_blob(root, shared, digest)
+    } else {
+        read_blob(root, shared, digest)
     }
-    fs::write(&path, data)
-        .map_err(|e| Error::Other(format!("writing blob {}: {e}", path.display())))?;
-    Ok(())
+}
+
+pub(crate) fn manifest_from_stored_bytes(
+    bytes: Vec<u8>,
+    digest: &Digest,
+    media_type: Option<&str>,
+) -> Result<RawManifest> {
+    let raw = RawManifest::new(bytes, media_type)?;
+    super::validate_manifest_media_type(&raw, media_type)?;
+    if raw.kind() == ManifestKind::DockerV1Signed {
+        let actual = raw.digest()?;
+        if &actual != digest {
+            return Err(Error::Other(format!(
+                "digest mismatch: expected {digest}, got {actual}"
+            )));
+        }
+    }
+    Ok(raw)
+}
+
+pub(crate) fn write_manifest_blob(
+    root: &Path,
+    shared: Option<&Path>,
+    digest: &Digest,
+    manifest: &RawManifest,
+) -> Result<()> {
+    if manifest.kind() == ManifestKind::DockerV1Signed {
+        write_raw_blob(root, shared, digest, &manifest.bytes)
+    } else {
+        write_blob(root, shared, digest, &manifest.bytes)
+    }
 }
 
 pub(crate) fn read_index_bytes(bytes: &[u8]) -> Result<ImageIndex> {
@@ -107,6 +171,8 @@ pub(crate) fn select_descriptor(
                     | OCI_INDEX_MEDIA_TYPE
                     | crate::manifest::DOCKER_V2_MANIFEST_MEDIA_TYPE
                     | crate::manifest::DOCKER_V2_LIST_MEDIA_TYPE
+                    | DOCKER_V1_MANIFEST_MEDIA_TYPE
+                    | DOCKER_V1_SIGNED_MANIFEST_MEDIA_TYPE
             )
         };
         let mut unsupported = Vec::new();
@@ -261,8 +327,17 @@ impl ImageSource for OciSource {
     }
 
     async fn manifest(&self) -> Result<RawManifest> {
-        let bytes = read_blob(&self.root, self.blob_root(), &self.descriptor.digest)?;
-        RawManifest::new(bytes, Some(&self.descriptor.media_type))
+        let bytes = read_manifest_blob(
+            &self.root,
+            self.blob_root(),
+            &self.descriptor.digest,
+            Some(&self.descriptor.media_type),
+        )?;
+        manifest_from_stored_bytes(
+            bytes,
+            &self.descriptor.digest,
+            Some(&self.descriptor.media_type),
+        )
     }
 
     async fn manifest_instance(&self, digest: &Digest) -> Result<RawManifest> {
@@ -272,8 +347,9 @@ impl ImageSource for OciSource {
             .iter()
             .find(|d| &d.digest == digest)
             .map(|d| d.media_type.clone());
-        let bytes = read_blob(&self.root, self.blob_root(), digest)?;
-        RawManifest::new(bytes, media_type.as_deref())
+        let bytes =
+            read_manifest_blob(&self.root, self.blob_root(), digest, media_type.as_deref())?;
+        manifest_from_stored_bytes(bytes, digest, media_type.as_deref())
     }
 
     async fn blob(&self, digest: &Digest) -> Result<Vec<u8>> {
@@ -378,18 +454,22 @@ impl ImageDestination for OciDestination {
     }
 
     async fn put_manifest(&mut self, manifest: &RawManifest) -> Result<()> {
-        let manifest = if self.preserve_digests {
+        let manifest = if self.preserve_digests
+            || matches!(
+                manifest.kind(),
+                ManifestKind::DockerV1 | ManifestKind::DockerV1Signed
+            ) {
             manifest.clone()
         } else {
             ensure_oci_manifest(manifest)?
         };
         let digest = manifest.digest()?;
         let media_type = manifest.media_type.clone();
-        write_blob(
+        write_manifest_blob(
             &self.root,
             self.shared_blob_dir.as_deref(),
             &digest,
-            &manifest.bytes,
+            &manifest,
         )?;
         let mut descriptor = Descriptor::new(media_type, digest, manifest.bytes.len() as i64);
         if let Some(tag) = &self.tag {
@@ -421,17 +501,30 @@ impl ImageDestination for OciDestination {
         digest: &Digest,
         manifest: &RawManifest,
     ) -> Result<()> {
-        let manifest = if self.preserve_digests {
+        let manifest = if self.preserve_digests
+            || matches!(
+                manifest.kind(),
+                ManifestKind::DockerV1 | ManifestKind::DockerV1Signed
+            ) {
             manifest.clone()
         } else {
             ensure_oci_manifest(manifest)?
         };
-        digest.verify(&manifest.bytes)?;
-        write_blob(
+        if manifest.kind() == ManifestKind::DockerV1Signed {
+            let actual = manifest.digest()?;
+            if &actual != digest {
+                return Err(Error::Other(format!(
+                    "digest mismatch: expected {digest}, got {actual}"
+                )));
+            }
+        } else {
+            digest.verify(&manifest.bytes)?;
+        }
+        write_manifest_blob(
             &self.root,
             self.shared_blob_dir.as_deref(),
             digest,
-            &manifest.bytes,
+            &manifest,
         )
     }
 

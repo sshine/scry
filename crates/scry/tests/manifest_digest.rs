@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 use std::fs;
 
 use scry_test_support::fixtures::{FixtureImage, sha256_digest};
@@ -91,7 +93,11 @@ async fn manifest_digest_wrong_arity_shows_usage_and_error() {
     for args in [vec!["manifest-digest"], vec!["manifest-digest", "a", "b"]] {
         let out = run_async(&args).await;
         assert_eq!(code(&out), 1, "args={args:?}");
-        assert!(stdout(&out).is_empty(), "stdout should be empty: {:?}", stdout(&out));
+        assert!(
+            stdout(&out).is_empty(),
+            "stdout should be empty: {:?}",
+            stdout(&out)
+        );
         let err = stderr(&out);
         assert!(
             err.contains("exactly one argument expected"),
@@ -116,5 +122,9 @@ async fn manifest_digest_invalid_schema1_signatures_is_an_error() {
     let out = run_async(&["manifest-digest", path.to_str().unwrap()]).await;
     assert_eq!(code(&out), 1);
     assert!(stdout(&out).is_empty());
-    assert!(stderr(&out).starts_with("Error: "), "stderr: {}", stderr(&out));
+    assert!(
+        stderr(&out).starts_with("Error: "),
+        "stderr: {}",
+        stderr(&out)
+    );
 }

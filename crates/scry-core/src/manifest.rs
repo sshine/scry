@@ -628,7 +628,8 @@ impl ImageIndex {
                 None => "<unknown>".to_string(),
             })
             .collect();
-        Err(Error::ImageNotFound(format!(
+        // Platform mismatch is not a missing-image error (skopeo exits 1, not 2).
+        Err(Error::Other(format!(
             "no image found in manifest list for architecture {}, variant {:?}, OS {} (available: {})",
             requested.architecture,
             requested.variant,

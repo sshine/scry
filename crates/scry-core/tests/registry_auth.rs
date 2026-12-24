@@ -217,10 +217,7 @@ fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 // ---------------------------------------------------------------------------
 
 fn basic_header(username: &str, password: &str) -> String {
-    format!(
-        "Basic {}",
-        BASE64.encode(format!("{username}:{password}"))
-    )
+    format!("Basic {}", BASE64.encode(format!("{username}:{password}")))
 }
 
 #[test]
@@ -267,7 +264,11 @@ fn auth_file_roundtrip_and_lookup() {
     assert_eq!(nested.username, "nesteduser");
     assert_eq!(nested.password, "nestedpass");
 
-    assert!(file.get("registry.local:5000/other/image").unwrap().is_none());
+    assert!(
+        file.get("registry.local:5000/other/image")
+            .unwrap()
+            .is_none()
+    );
 
     file.set("example.com", "alice", "secret");
     file.save(&path).unwrap();
@@ -281,12 +282,18 @@ fn auth_file_roundtrip_and_lookup() {
 
     let reloaded = AuthFile::load(&path).unwrap();
     assert_eq!(
-        reloaded.extra.get("credsStore").and_then(|value| value.as_str()),
+        reloaded
+            .extra
+            .get("credsStore")
+            .and_then(|value| value.as_str()),
         Some("desktop")
     );
     assert!(reloaded.extra.contains_key("otherUnknown"));
     assert_eq!(
-        reloaded.cred_helpers.get("helper.example.com").map(String::as_str),
+        reloaded
+            .cred_helpers
+            .get("helper.example.com")
+            .map(String::as_str),
         Some("pass")
     );
     assert_eq!(
@@ -373,10 +380,7 @@ async fn basic_login_get_login_logout() {
     assert_eq!(get, "alice");
     let file = AuthFile::load(&auth_path).unwrap();
     assert!(file.auths.contains_key(&host));
-    assert_eq!(
-        file.get(&host).unwrap().unwrap().password,
-        "secret"
-    );
+    assert_eq!(file.get(&host).unwrap().unwrap().password, "secret");
 
     #[cfg(unix)]
     {
@@ -443,12 +447,18 @@ async fn basic_login_get_login_logout() {
         },
     )
     .unwrap_err();
-    assert!(error.to_string().contains("credential file is not accessible"));
+    assert!(
+        error
+            .to_string()
+            .contains("credential file is not accessible")
+    );
 
-    assert!(state
-        .requests()
-        .iter()
-        .any(|request| request.path == "/v2/"));
+    assert!(
+        state
+            .requests()
+            .iter()
+            .any(|request| request.path == "/v2/")
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -461,8 +471,8 @@ async fn bearer_pull_blob_tags_delete_and_errors() {
     let blob_digest = sha256_prefixed(&blob_data);
     let blob_digest_for_handler = blob_digest.clone();
     let blob_data_for_handler = blob_data.clone();
-    let manifest_body = br#"{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json"}"#
-        .to_vec();
+    let manifest_body =
+        br#"{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json"}"#.to_vec();
     let manifest_body_for_handler = manifest_body.clone();
     let manifest_digest = sha256_prefixed(&manifest_body);
     let manifest_digest_for_handler = manifest_digest.clone();
@@ -575,7 +585,10 @@ async fn bearer_pull_blob_tags_delete_and_errors() {
         ..Default::default()
     };
     let client = RegistryClient::new(&host, config).unwrap();
-    assert_eq!(client.user_agent(), format!("scry-test scry/{}", env!("CARGO_PKG_VERSION")));
+    assert_eq!(
+        client.user_agent(),
+        format!("scry-test scry/{}", env!("CARGO_PKG_VERSION"))
+    );
 
     client.check_auth().await.unwrap();
 
@@ -586,7 +599,10 @@ async fn bearer_pull_blob_tags_delete_and_errors() {
 
     let manifest = client.pull_manifest(&reference, &[]).await.unwrap();
     assert_eq!(manifest.bytes, manifest_body);
-    assert_eq!(manifest.content_type.as_deref(), Some(OCI_MANIFEST_MEDIA_TYPE));
+    assert_eq!(
+        manifest.content_type.as_deref(),
+        Some(OCI_MANIFEST_MEDIA_TYPE)
+    );
     assert_eq!(manifest.digest.as_deref(), Some(manifest_digest.as_str()));
 
     let head = client
@@ -646,9 +662,12 @@ async fn bearer_pull_blob_tags_delete_and_errors() {
         .filter(|request| request.path.starts_with("/token"))
         .collect();
     assert!(!token_requests.is_empty());
-    assert!(token_requests
-        .iter()
-        .any(|request| request.header("authorization") == Some(basic_header("alice", "secret").as_str())));
+    assert!(
+        token_requests
+            .iter()
+            .any(|request| request.header("authorization")
+                == Some(basic_header("alice", "secret").as_str()))
+    );
 
     // Explicit registry token is used directly without calling /token.
     let token_count_before = state.count_matching(|request| request.path.starts_with("/token"));
@@ -697,7 +716,12 @@ async fn bearer_pull_blob_tags_delete_and_errors() {
     };
     let outcome = auth::login(&host, &login_options).await.unwrap();
     assert_eq!(outcome.message(), "Login Succeeded!");
-    assert!(AuthFile::load(&login_auth).unwrap().auths.contains_key(&host));
+    assert!(
+        AuthFile::load(&login_auth)
+            .unwrap()
+            .auths
+            .contains_key(&host)
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -721,16 +745,21 @@ async fn push_blob_then_manifest() {
             return TestResponse::new(200, b"{}".to_vec());
         }
         let blob_exists = *blob_exists_for_handler.lock().unwrap();
-        if request.method == "HEAD" && request.path == format!("/v2/org/img/blobs/{blob_digest_for_handler}") {
+        if request.method == "HEAD"
+            && request.path == format!("/v2/org/img/blobs/{blob_digest_for_handler}")
+        {
             return if blob_exists {
-                TestResponse::new(200, Vec::new()).header("Content-Length", blob_data_for_handler.len().to_string())
+                TestResponse::new(200, Vec::new())
+                    .header("Content-Length", blob_data_for_handler.len().to_string())
             } else {
                 TestResponse::new(404, Vec::new())
             };
         }
         if request.path == "/v2/org/img/blobs/uploads/" && request.method == "POST" {
-            return TestResponse::new(202, Vec::new())
-                .header("Location", format!("http://{host_header}/v2/org/img/blobs/uploads/uuid-1?_state=abc"));
+            return TestResponse::new(202, Vec::new()).header(
+                "Location",
+                format!("http://{host_header}/v2/org/img/blobs/uploads/uuid-1?_state=abc"),
+            );
         }
         if request.path.starts_with("/v2/org/img/blobs/uploads/uuid-1") {
             let url = request.url();
@@ -754,14 +783,19 @@ async fn push_blob_then_manifest() {
                         .map(|(_, value)| value.to_string());
                     assert_eq!(digest.as_deref(), Some(blob_digest_for_handler.as_str()));
                     *blob_exists_for_handler.lock().unwrap() = true;
-                    return TestResponse::new(201, Vec::new())
-                        .header("Location", format!("/v2/org/img/blobs/{blob_digest_for_handler}"));
+                    return TestResponse::new(201, Vec::new()).header(
+                        "Location",
+                        format!("/v2/org/img/blobs/{blob_digest_for_handler}"),
+                    );
                 }
                 _ => {}
             }
         }
         if request.method == "PUT" && request.path == "/v2/org/img/manifests/latest" {
-            assert_eq!(request.header("content-type"), Some(OCI_MANIFEST_MEDIA_TYPE));
+            assert_eq!(
+                request.header("content-type"),
+                Some(OCI_MANIFEST_MEDIA_TYPE)
+            );
             assert_eq!(request.body, manifest_data_for_handler);
             return TestResponse::new(201, Vec::new())
                 .header("Location", "/v2/org/img/manifests/sha256:manifest");
@@ -779,7 +813,10 @@ async fn push_blob_then_manifest() {
     )
     .unwrap();
 
-    let uploaded = client.push_blob("org/img", &blob_digest, &blob_data).await.unwrap();
+    let uploaded = client
+        .push_blob("org/img", &blob_digest, &blob_data)
+        .await
+        .unwrap();
     assert!(uploaded);
     let methods: Vec<_> = state
         .requests()
@@ -791,7 +828,10 @@ async fn push_blob_then_manifest() {
 
     // Second push reuses the existing blob after only a HEAD.
     let before = state.requests().len();
-    let uploaded_again = client.push_blob("org/img", &blob_digest, &blob_data).await.unwrap();
+    let uploaded_again = client
+        .push_blob("org/img", &blob_digest, &blob_data)
+        .await
+        .unwrap();
     assert!(!uploaded_again);
     let after_requests = state.requests();
     assert_eq!(after_requests.len(), before + 1);
@@ -847,7 +887,10 @@ async fn push_blob_monolithic_fallback() {
         },
     )
     .unwrap();
-    let uploaded = client.push_blob("org/img", &blob_digest, &blob_data).await.unwrap();
+    let uploaded = client
+        .push_blob("org/img", &blob_digest, &blob_data)
+        .await
+        .unwrap();
     assert!(uploaded);
     let methods: Vec<_> = state
         .requests()
@@ -1076,13 +1119,9 @@ unknown-field: ignored
     assert!(config.use_sigstore_attachments("example.com/org/image:tag"));
     assert!(config.use_sigstore_attachments("example.com/org/other:tag"));
     assert_eq!(
-        config.signature_storage_url(
-            "example.com/org/image:tag",
-            "sha256:abcdef",
-            0,
-            false
-        )
-        .unwrap(),
+        config
+            .signature_storage_url("example.com/org/image:tag", "sha256:abcdef", 0, false)
+            .unwrap(),
         "file:///var/lib/lookaside/org/image@sha256=abcdef/signature-1"
     );
     assert_eq!(
@@ -1102,10 +1141,16 @@ unknown-field: ignored
         ..Default::default()
     })
     .unwrap();
-    assert!(empty.signature_storage_base_url("example.com/repo:tag", false).starts_with("file://"));
-    assert!(empty
-        .signature_storage_base_url("example.com/repo:tag", false)
-        .ends_with("/repo"));
+    assert!(
+        empty
+            .signature_storage_base_url("example.com/repo:tag", false)
+            .starts_with("file://")
+    );
+    assert!(
+        empty
+            .signature_storage_base_url("example.com/repo:tag", false)
+            .ends_with("/repo")
+    );
 }
 
 #[test]

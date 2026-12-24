@@ -18,10 +18,6 @@ pub struct Cli {
     #[arg(short = 'v', long = "version", help = "Version for scry")]
     pub version: bool,
 
-    /// Require HTTPS and verify certificates when accessing the registry (deprecated)
-    #[arg(long = "tls-verify", hide = true, num_args = 0..=1, default_missing_value = "true", value_name = "BOOL")]
-    pub deprecated_tls_verify: Option<bool>,
-
     #[command(subcommand)]
     pub command: Option<Command>,
 }
@@ -77,8 +73,17 @@ pub struct GlobalArgs {
     pub user_agent_prefix: Option<String>,
 
     /// path to the registries.conf file
-    #[arg(long = "registries-conf", hide = true, value_name = "PATH", global = true)]
+    #[arg(
+        long = "registries-conf",
+        hide = true,
+        value_name = "PATH",
+        global = true
+    )]
     pub registries_conf: Option<PathBuf>,
+
+    /// Require HTTPS and verify certificates when accessing the registry (deprecated)
+    #[arg(long = "tls-verify", hide = true, num_args = 0..=1, default_missing_value = "true", value_name = "BOOL")]
+    pub deprecated_tls_verify: Option<bool>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -325,6 +330,10 @@ pub struct CopyArgs {
     #[command(flatten)]
     pub retry: RetryArgs,
 
+    /// Deprecated old TLS verification flag
+    #[arg(long = "tls-verify", hide = true, num_args = 0..=1, default_missing_value = "true", value_name = "BOOL")]
+    pub deprecated_tls_verify: Option<bool>,
+
     /// additional tags (supports docker-archive)
     #[arg(long = "additional-tag", value_name = "strings", value_delimiter = ',')]
     pub additional_tag: Vec<String>,
@@ -346,7 +355,13 @@ pub struct CopyArgs {
     pub download_foreign_layers: bool,
 
     /// *Experimental* the 0-indexed layer indices, with support for negative indexing (e.g. 0 is the first layer, -1 is the last layer)
-    #[arg(long = "encrypt-layer", value_name = "ints", value_delimiter = ',')]
+    #[arg(
+        long = "encrypt-layer",
+        value_name = "ints",
+        value_delimiter = ',',
+        allow_negative_numbers = true,
+        allow_hyphen_values = true
+    )]
     pub encrypt_layer: Vec<i32>,
 
     /// *Experimental* key with the encryption protocol to use needed to encrypt the image (e.g. jwe:/path/to/key.pem)
@@ -411,9 +426,7 @@ pub struct CopyArgs {
 
     /// SOURCE-IMAGE DESTINATION-IMAGE
     #[arg(value_name = "SOURCE-IMAGE")]
-    pub source: Option<String>,
-    #[arg(value_name = "DESTINATION-IMAGE")]
-    pub destination: Option<String>,
+    pub arguments: Vec<String>,
 }
 
 #[derive(Debug, Args)]
@@ -424,7 +437,7 @@ pub struct DeleteArgs {
     pub retry: RetryArgs,
 
     #[arg(value_name = "IMAGE-NAME")]
-    pub image_name: Option<String>,
+    pub arguments: Vec<String>,
 }
 
 #[derive(Debug, Args)]
@@ -455,7 +468,7 @@ pub struct InspectArgs {
     pub manifest_digest: Option<String>,
 
     #[arg(value_name = "IMAGE-NAME")]
-    pub image_name: Option<String>,
+    pub arguments: Vec<String>,
 }
 
 #[derive(Debug, Args)]
@@ -495,7 +508,7 @@ pub struct ListTagsArgs {
     pub retry: RetryArgs,
 
     #[arg(value_name = "SOURCE-IMAGE")]
-    pub source_image: Option<String>,
+    pub arguments: Vec<String>,
 }
 
 #[derive(Debug, Args)]
@@ -537,7 +550,7 @@ pub struct LoginArgs {
     pub verbose: bool,
 
     #[arg(value_name = "REGISTRY")]
-    pub registry: Option<String>,
+    pub arguments: Vec<String>,
 }
 
 #[derive(Debug, Args)]
@@ -559,13 +572,13 @@ pub struct LogoutArgs {
     pub tls_verify: Option<bool>,
 
     #[arg(value_name = "REGISTRY")]
-    pub registry: Option<String>,
+    pub arguments: Vec<String>,
 }
 
 #[derive(Debug, Args)]
 pub struct ManifestDigestArgs {
     #[arg(value_name = "MANIFEST-FILE")]
-    pub manifest_file: Option<PathBuf>,
+    pub arguments: Vec<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -579,11 +592,7 @@ pub struct StandaloneSignArgs {
     pub passphrase_file: Option<PathBuf>,
 
     #[arg(value_name = "MANIFEST")]
-    pub manifest: Option<PathBuf>,
-    #[arg(value_name = "DOCKER-REFERENCE")]
-    pub docker_reference: Option<String>,
-    #[arg(value_name = "KEY-FINGERPRINT")]
-    pub key_fingerprint: Option<String>,
+    pub arguments: Vec<String>,
 }
 
 #[derive(Debug, Args)]
@@ -593,13 +602,7 @@ pub struct StandaloneVerifyArgs {
     pub public_key_file: Option<PathBuf>,
 
     #[arg(value_name = "MANIFEST")]
-    pub manifest: Option<PathBuf>,
-    #[arg(value_name = "DOCKER-REFERENCE")]
-    pub docker_reference: Option<String>,
-    #[arg(value_name = "KEY-FINGERPRINTS")]
-    pub key_fingerprints: Option<String>,
-    #[arg(value_name = "SIGNATURE")]
-    pub signature: Option<PathBuf>,
+    pub arguments: Vec<String>,
 }
 
 #[derive(Debug, Args)]
@@ -611,6 +614,9 @@ pub struct GenerateSigstoreKeyArgs {
     /// Read a passphrase for the private key from PATH
     #[arg(long = "passphrase-file", value_name = "PATH")]
     pub passphrase_file: Option<PathBuf>,
+
+    #[arg(value_name = "ARG", hide = true)]
+    pub extra_arguments: Vec<String>,
 }
 
 #[derive(Debug, Args)]
@@ -625,6 +631,10 @@ pub struct SyncArgs {
     pub dest: DestImageArgs,
     #[command(flatten)]
     pub retry: RetryArgs,
+
+    /// Deprecated old TLS verification flag
+    #[arg(long = "tls-verify", hide = true, num_args = 0..=1, default_missing_value = "true", value_name = "BOOL")]
+    pub deprecated_tls_verify: Option<bool>,
 
     /// Copy all images if SOURCE-IMAGE is a list
     #[arg(short = 'a', long = "all")]
@@ -699,9 +709,7 @@ pub struct SyncArgs {
     pub src_transport: Option<String>,
 
     #[arg(value_name = "SOURCE")]
-    pub source: Option<String>,
-    #[arg(value_name = "DESTINATION")]
-    pub destination: Option<String>,
+    pub arguments: Vec<String>,
 }
 
 #[derive(Debug, Args)]
@@ -712,15 +720,13 @@ pub struct LayersArgs {
     pub retry: RetryArgs,
 
     #[arg(value_name = "IMAGE-NAME")]
-    pub image_name: Option<String>,
-    #[arg(value_name = "LAYER")]
-    pub layers: Vec<String>,
+    pub arguments: Vec<String>,
 }
 
 #[derive(Debug, Args)]
 pub struct UntrustedSignatureDumpArgs {
     #[arg(value_name = "SIGNATURE")]
-    pub signature: Option<PathBuf>,
+    pub arguments: Vec<PathBuf>,
 }
 
 #[derive(Debug, Args)]

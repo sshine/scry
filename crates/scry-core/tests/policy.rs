@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 use std::collections::BTreeMap;
 
 use base64::Engine as _;
@@ -8,14 +10,19 @@ use scry_core::signing::gpg::{KeyRing, generate_gpg_keypair, sign_manifest_with_
 use scry_core::signing::sigstore::{SigstoreSigner, generate_key_pair};
 use scry_core::signing::{ImageSignature, manifest_digest};
 
-const MANIFEST: &[u8] = b"{\"schemaVersion\":2,\"mediaType\":\"application/vnd.oci.image.manifest.v1+json\"}";
+const MANIFEST: &[u8] =
+    b"{\"schemaVersion\":2,\"mediaType\":\"application/vnd.oci.image.manifest.v1+json\"}";
 
 fn sign_key_and_manifest(uid: &str, reference: &str) -> (Vec<u8>, Vec<u8>, String) {
     let (secret, public) = generate_gpg_keypair(uid, None).unwrap();
     let mut ring = KeyRing::from_bytes(&secret).unwrap();
     ring.merge(KeyRing::from_bytes(&public).unwrap());
     let sig = sign_manifest_with_keyring(&ring, MANIFEST, reference, uid, None).unwrap();
-    (secret, public, base64::engine::general_purpose::STANDARD.encode(sig))
+    (
+        secret,
+        public,
+        base64::engine::general_purpose::STANDARD.encode(sig),
+    )
 }
 
 #[test]
@@ -25,10 +32,7 @@ fn policy_insecure_and_reject() {
     let ctx = PolicyContext::new(policy);
     ctx.verify_image(&image).unwrap();
 
-    let policy = Policy::from_bytes(
-        br#"{"default":[{"type":"reject"}],"transports":{}}"#,
-    )
-    .unwrap();
+    let policy = Policy::from_bytes(br#"{"default":[{"type":"reject"}],"transports":{}}"#).unwrap();
     let ctx = PolicyContext::new(policy);
     let err = ctx.verify_image(&image).unwrap_err();
     assert!(err.to_string().contains("is rejected by policy"));
@@ -101,15 +105,14 @@ fn policy_require_signed_and_reference_matches() {
     let mut ctx = PolicyContext::new(policy);
     ctx.require_signature_verification(true);
     let err = ctx.verify_image(&image).unwrap_err();
-    assert!(err
-        .to_string()
-        .contains("No signature verification policy found"));
+    assert!(
+        err.to_string()
+            .contains("No signature verification policy found")
+    );
 
     // exactReference ignores image identity and checks the signed reference.
-    let (_, public, sig_b64) = sign_key_and_manifest(
-        "Signer <signer@example.com>",
-        "localhost:5000/ns/name:tag",
-    );
+    let (_, public, sig_b64) =
+        sign_key_and_manifest("Signer <signer@example.com>", "localhost:5000/ns/name:tag");
     let sig = base64::engine::general_purpose::STANDARD
         .decode(sig_b64)
         .unwrap();
@@ -142,10 +145,8 @@ fn policy_require_signed_and_reference_matches() {
     assert!(PolicyContext::new(policy).verify_image(&image).is_ok());
 
     // remapIdentity: image under localhost:5006/... signed as localhost:5005/...
-    let (_, public2, sig2_b64) = sign_key_and_manifest(
-        "Remap <remap@example.com>",
-        "localhost:5005/ns/name:tag",
-    );
+    let (_, public2, sig2_b64) =
+        sign_key_and_manifest("Remap <remap@example.com>", "localhost:5005/ns/name:tag");
     let sig2 = base64::engine::general_purpose::STANDARD
         .decode(sig2_b64)
         .unwrap();
@@ -191,7 +192,9 @@ fn policy_sigstore_signed() {
     let mut unsigned = ImageInfo::docker(reference, MANIFEST.to_vec()).unwrap();
     unsigned.signatures = vec![];
     let policy = Policy::from_bytes(&serde_json::to_vec(&policy_json).unwrap()).unwrap();
-    let err = PolicyContext::new(policy).verify_image(&unsigned).unwrap_err();
+    let err = PolicyContext::new(policy)
+        .verify_image(&unsigned)
+        .unwrap_err();
     assert!(err.to_string().contains("no signature exists"));
 }
 
@@ -208,10 +211,10 @@ fn policy_parse_rejects_unknown_keys_and_bad_requirements() {
         br#"{"default":[{"type":"signedBy","keyType":"GPGKeys","keyPath":"a","keyData":"YQ=="}]}"#
     )
     .is_err());
-    assert!(Policy::from_bytes(
-        br#"{"default":[{"type":"signedBy","keyType":"Bogus","keyPath":"a"}]}"#
-    )
-    .is_err());
+    assert!(
+        Policy::from_bytes(br#"{"default":[{"type":"signedBy","keyType":"Bogus","keyPath":"a"}]}"#)
+            .is_err()
+    );
 }
 
 #[test]

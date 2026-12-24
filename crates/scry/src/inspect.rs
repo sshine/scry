@@ -45,6 +45,204 @@ pub struct LayerData {
     pub annotations: Option<BTreeMap<String, String>>,
 }
 
+/// Convert a Docker schema 1 manifest's v1Compatibility data into an OCI/Docker
+/// schema 2 config JSON blob, matching `skopeo inspect --config` on schema 1.
+pub fn schema1_config_bytes(manifest_bytes: &[u8]) -> CliResult<Vec<u8>> {
+    let manifest: Value = serde_json::from_slice(manifest_bytes)
+        .map_err(|e| CliError::new(format!("parsing manifest for image: {e}")))?;
+    let history = manifest
+        .get("history")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut compats = Vec::with_capacity(history.len());
+    for entry in &history {
+        let text = entry
+            .get("v1Compatibility")
+            .and_then(Value::as_str)
+            .ok_or_else(|| CliError::new("parsing manifest for image: missing v1Compatibility"))?;
+        let value: Value = serde_json::from_str(text)
+            .map_err(|e| CliError::new(format!("parsing manifest for image: {e}")))?;
+        compats.push(value);
+    }
+    let top = compats.first().ok_or_else(|| {
+        CliError::new("parsing manifest for image: schema1 manifest has no history")
+    })?;
+    let object = top.as_object().ok_or_else(|| {
+        CliError::new("parsing manifest for image: v1Compatibility is not an object")
+    })?;
+    let mut config = serde_json::Map::new();
+    for (key, value) in object {
+        if matches!(
+            key.as_str(),
+            "id" | "parent" | "parent_id" | "layer_id" | "throwaway" | "Size"
+        ) {
+            continue;
+        }
+        config.insert(key.clone(), value.clone());
+    }
+    let mut diff_ids = Vec::new();
+    let mut converted_history: Vec<Value> = Vec::new();
+    for compat in compats.iter().rev() {
+        let Some(obj) = compat.as_object() else {
+            continue;
+        };
+        let throwaway = obj
+            .get("throwaway")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !throwaway {
+            diff_ids.push(Value::String(String::new()));
+        }
+        let mut history_item = serde_json::Map::new();
+        if let Some(created) = obj.get("created") {
+            history_item.insert("created".into(), created.clone());
+        }
+        if let Some(author) = obj.get("author").and_then(Value::as_str)
+            && !author.is_empty()
+        {
+            history_item.insert("author".into(), Value::String(author.to_string()));
+        }
+        if let Some(cmd) = obj
+            .get("container_config")
+            .and_then(|c| c.get("Cmd"))
+            .and_then(Value::as_array)
+        {
+            let joined = cmd
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(" ");
+            if !joined.is_empty() {
+                history_item.insert("created_by".into(), Value::String(joined));
+            }
+        }
+        if let Some(comment) = obj.get("comment").and_then(Value::as_str)
+            && !comment.is_empty()
+        {
+            history_item.insert("comment".into(), Value::String(comment.to_string()));
+        }
+        if throwaway {
+            history_item.insert("empty_layer".into(), Value::Bool(true));
+        }
+        converted_history.push(Value::Object(history_item));
+    }
+    config.insert(
+        "rootfs".into(),
+        serde_json::json!({"type": "layers", "diff_ids": diff_ids}),
+    );
+    config.insert("history".into(), Value::Array(converted_history));
+    let value = Value::Object(config);
+    // Canonicalize to OCI config field order/types.
+    scry_core::copy::canonicalize_config(
+        &serde_json::to_vec(&value)
+            .map_err(|e| CliError::new(format!("parsing manifest for image: {e}")))?,
+    )
+    .map_err(|e| CliError::new(format!("parsing manifest for image: {e}")))
+}
+
+/// Build inspect output for a Docker schema 1 manifest.
+pub fn inspect_schema1_output(
+    manifest_bytes: &[u8],
+    digest: String,
+    name: String,
+    repo_tags: Vec<String>,
+) -> CliResult<InspectOutput> {
+    let manifest: Value = serde_json::from_slice(manifest_bytes)
+        .map_err(|e| CliError::new(format!("parsing manifest for image: {e}")))?;
+    let fs_layers = manifest
+        .get("fsLayers")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let history = manifest
+        .get("history")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let top_compat = history
+        .first()
+        .and_then(|h| h.get("v1Compatibility"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            CliError::new("parsing manifest for image: schema1 manifest has no history")
+        })?;
+    let config: Value = serde_json::from_str(top_compat)
+        .map_err(|e| CliError::new(format!("parsing manifest for image: {e}")))?;
+
+    // LayerInfos reverses fsLayers (schema1 stores top layer first).
+    let layers_vec: Vec<String> = fs_layers
+        .iter()
+        .rev()
+        .filter_map(|layer| {
+            layer
+                .get("blobSum")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .collect();
+    let layers_data = layers_vec
+        .iter()
+        .map(|digest| LayerData {
+            mime_type: String::new(),
+            digest: digest.clone(),
+            size: -1,
+            annotations: None,
+        })
+        .collect::<Vec<_>>();
+    let layers = layers_vec;
+
+    let config_blob = config.get("config").cloned().unwrap_or(Value::Null);
+    let labels = config_blob
+        .get("Labels")
+        .and_then(Value::as_object)
+        .map(|map| {
+            map.iter()
+                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                .collect::<BTreeMap<_, _>>()
+        });
+    let env = config_blob.get("Env").and_then(Value::as_array).map(|arr| {
+        arr.iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect::<Vec<_>>()
+    });
+    let tag = manifest
+        .get("tag")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+
+    Ok(InspectOutput {
+        name,
+        tag,
+        digest,
+        repo_tags,
+        created: config
+            .get("created")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        docker_version: config
+            .get("docker_version")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        labels,
+        architecture: config
+            .get("architecture")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        os: config
+            .get("os")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        layers,
+        layers_data,
+        env,
+    })
+}
+
 pub fn inspect_output(
     manifest_bytes: &[u8],
     config_bytes: &[u8],
@@ -149,8 +347,18 @@ fn to_pretty_4<T: Serialize>(value: &T) -> CliResult<String> {
     value
         .serialize(&mut serializer)
         .map_err(|e| CliError::new(format!("marshaling JSON: {e}")))?;
-    let mut s = String::from_utf8(buf)
-        .map_err(|e| CliError::new(format!("marshaling JSON: {e}")))?;
+    let mut s =
+        String::from_utf8(buf).map_err(|e| CliError::new(format!("marshaling JSON: {e}")))?;
+    // Match Go's `encoding/json.MarshalIndent`, which HTML-escapes these
+    // characters even in pretty-printed output. They can only occur inside
+    // JSON string literals, so replacing them globally after serialization is
+    // safe and preserves valid JSON.
+    s = s
+        .replace('&', "\\u0026")
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029");
     s.push('\n');
     Ok(s)
 }
@@ -224,10 +432,7 @@ pub fn inspect_template_value(output: &InspectOutput) -> CliResult<Value> {
         output
             .env
             .as_ref()
-            .map(|env| {
-                serde_json::to_value(env)
-                    .unwrap_or_else(|_| Value::Array(Vec::new()))
-            })
+            .map(|env| serde_json::to_value(env).unwrap_or_else(|_| Value::Array(Vec::new())))
             .unwrap_or(Value::Null),
     );
     Ok(Value::Object(map))

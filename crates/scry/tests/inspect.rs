@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 mod common;
 use common::{code, json_stdout, run_async, stderr, stdout};
 use scry_test_support::fake_registry::{AuthMode, FakeRegistry};
@@ -24,7 +26,10 @@ async fn inspect_dir_default_json_structure_and_types() {
     assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
     assert!(stderr(&out).is_empty(), "stderr: {}", stderr(&out));
     let text = stdout(&out);
-    assert!(text.starts_with("{\n    \"Digest\":"), "pretty 4-space JSON expected:\n{text}");
+    assert!(
+        text.starts_with("{\n    \"Digest\":"),
+        "pretty 4-space JSON expected:\n{text}"
+    );
     assert!(text.ends_with("}\n"));
     let v: Value = serde_json::from_str(&text).unwrap();
 
@@ -48,7 +53,10 @@ async fn inspect_dir_default_json_structure_and_types() {
     assert_eq!(v["RepoTags"], serde_json::json!([]));
     assert_eq!(v["Created"], "2024-01-01T00:00:00Z");
     assert_eq!(v["DockerVersion"], "");
-    assert_eq!(v["Labels"]["org.opencontainers.image.title"], "scry-fixture");
+    assert_eq!(
+        v["Labels"]["org.opencontainers.image.title"],
+        "scry-fixture"
+    );
     assert_eq!(v["Architecture"], "amd64");
     assert_eq!(v["Os"], "linux");
     let layer = &image.layers[0];
@@ -56,7 +64,12 @@ async fn inspect_dir_default_json_structure_and_types() {
     let layers_data = v["LayersData"].as_array().unwrap();
     assert_eq!(layers_data.len(), 1);
     assert_eq!(
-        layers_data[0].as_object().unwrap().keys().cloned().collect::<Vec<_>>(),
+        layers_data[0]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>(),
         vec!["MIMEType", "Digest", "Size", "Annotations"]
     );
     assert_eq!(layers_data[0]["MIMEType"], layer.2);
@@ -73,7 +86,9 @@ async fn inspect_dir_default_json_structure_and_types() {
 async fn inspect_oci_layout_same_structure_and_no_tags_flag() {
     let tmp = tempfile::tempdir().unwrap();
     let image = FixtureImage::single("latest", b"inspect-oci", true);
-    image.write_oci(&tmp.path().join("oci"), Some("tag")).unwrap();
+    image
+        .write_oci(&tmp.path().join("oci"), Some("tag"))
+        .unwrap();
     let spec = format!("oci:{}:tag", tmp.path().join("oci").display());
 
     for extra in [vec![], vec!["--no-tags"]] {
@@ -95,12 +110,17 @@ async fn inspect_oci_layout_same_structure_and_no_tags_flag() {
 async fn inspect_raw_config_and_raw_config() {
     let tmp = tempfile::tempdir().unwrap();
     let image = FixtureImage::single("latest", b"inspect-bytes", true);
-    image.write_oci(&tmp.path().join("oci"), Some("tag")).unwrap();
+    image
+        .write_oci(&tmp.path().join("oci"), Some("tag"))
+        .unwrap();
     let spec = format!("oci:{}:tag", tmp.path().join("oci").display());
 
     let out = run_async(&["inspect", "--raw", "--insecure-policy", &spec]).await;
     assert_eq!(code(&out), 0);
-    assert_eq!(out.stdout, image.manifest, "raw manifest must match byte-for-byte");
+    assert_eq!(
+        out.stdout, image.manifest,
+        "raw manifest must match byte-for-byte"
+    );
 
     let out = run_async(&["inspect", "--config", "--insecure-policy", &spec]).await;
     assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
@@ -109,19 +129,30 @@ async fn inspect_raw_config_and_raw_config() {
     let v: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(v, value(&image.config));
     assert_eq!(v["created"], "2024-01-01T00:00:00Z");
-    assert_eq!(v["config"]["Env"][0], "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
-    assert!(text.contains("\n    \"config\":"), "4-space pretty config:\n{text}");
+    assert_eq!(
+        v["config"]["Env"][0],
+        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    );
+    assert!(
+        text.contains("\n    \"config\":"),
+        "4-space pretty config:\n{text}"
+    );
 
     let out = run_async(&["inspect", "--raw", "--config", "--insecure-policy", &spec]).await;
     assert_eq!(code(&out), 0);
-    assert_eq!(out.stdout, image.config, "raw config must match byte-for-byte");
+    assert_eq!(
+        out.stdout, image.config,
+        "raw config must match byte-for-byte"
+    );
 }
 
 #[tokio::test]
 async fn inspect_raw_with_format_is_rejected() {
     let tmp = tempfile::tempdir().unwrap();
     let image = FixtureImage::single("latest", b"raw-format", true);
-    image.write_oci(&tmp.path().join("oci"), Some("tag")).unwrap();
+    image
+        .write_oci(&tmp.path().join("oci"), Some("tag"))
+        .unwrap();
     let spec = format!("oci:{}:tag", tmp.path().join("oci").display());
     let out = run_async(&[
         "inspect",
@@ -145,7 +176,9 @@ async fn inspect_raw_with_format_is_rejected() {
 async fn inspect_go_template_formats() {
     let tmp = tempfile::tempdir().unwrap();
     let image = FixtureImage::single("latest", b"inspect-format", true);
-    image.write_oci(&tmp.path().join("oci"), Some("tag")).unwrap();
+    image
+        .write_oci(&tmp.path().join("oci"), Some("tag"))
+        .unwrap();
     let spec = format!("oci:{}:tag", tmp.path().join("oci").display());
 
     let cases: [(&str, String); 4] = [
@@ -183,12 +216,21 @@ async fn inspect_docker_archive_name_repo_tags_and_formats() {
     let raw = run_async(&["inspect", "--raw", "--insecure-policy", &spec]).await;
     assert_eq!(code(&raw), 0);
     let raw_manifest: Value = serde_json::from_slice(&raw.stdout).unwrap();
-    assert_eq!(raw_manifest["mediaType"], "application/vnd.docker.distribution.manifest.v2+json");
+    assert_eq!(
+        raw_manifest["mediaType"],
+        "application/vnd.docker.distribution.manifest.v2+json"
+    );
     assert_eq!(v["Digest"], sha256_digest(&raw.stdout));
-    assert_eq!(raw_manifest["layers"][0]["mediaType"], "application/vnd.docker.image.rootfs.diff.tar.gzip");
+    assert_eq!(
+        raw_manifest["layers"][0]["mediaType"],
+        "application/vnd.docker.image.rootfs.diff.tar.gzip"
+    );
     let uncompressed = image.uncompressed_layers();
     assert_eq!(raw_manifest["layers"][0]["digest"], uncompressed[0].0);
-    assert_eq!(raw_manifest["layers"][0]["size"], uncompressed[0].1.len() as i64);
+    assert_eq!(
+        raw_manifest["layers"][0]["size"],
+        uncompressed[0].1.len() as i64
+    );
 
     let out = run_async(&[
         "inspect",
@@ -201,7 +243,10 @@ async fn inspect_docker_archive_name_repo_tags_and_formats() {
     assert_eq!(code(&out), 0);
     assert_eq!(
         stdout(&out),
-        format!("Name: docker.io/repo/img Digest: {}\n", sha256_digest(&raw.stdout))
+        format!(
+            "Name: docker.io/repo/img Digest: {}\n",
+            sha256_digest(&raw.stdout)
+        )
     );
 }
 
@@ -209,7 +254,9 @@ async fn inspect_docker_archive_name_repo_tags_and_formats() {
 async fn inspect_manifest_digest_algorithm_override() {
     let tmp = tempfile::tempdir().unwrap();
     let image = FixtureImage::single("latest", b"inspect-sha512", true);
-    image.write_oci(&tmp.path().join("oci"), Some("tag")).unwrap();
+    image
+        .write_oci(&tmp.path().join("oci"), Some("tag"))
+        .unwrap();
     let spec = format!("oci:{}:tag", tmp.path().join("oci").display());
 
     let out = run_async(&["inspect", "--insecure-policy", &spec]).await;
@@ -237,7 +284,11 @@ async fn inspect_manifest_digest_algorithm_override() {
     ])
     .await;
     assert_eq!(code(&out), 1);
-    assert!(stderr(&out).contains("computing manifest digest"), "stderr: {}", stderr(&out));
+    assert!(
+        stderr(&out).contains("computing manifest digest"),
+        "stderr: {}",
+        stderr(&out)
+    );
 }
 
 #[tokio::test]
@@ -245,19 +296,21 @@ async fn inspect_registry_lists_tags_and_no_tags_and_raw() {
     let reg = FakeRegistry::start(AuthMode::None).await;
     let image = FixtureImage::single("latest", b"inspect-registry", true);
     reg.state.seed(&image, "demo", "latest");
-    reg.state
-        .put_manifest("demo", "v1", &image.manifest_media_type, image.manifest.clone());
-    reg.state
-        .put_manifest("demo", "alpha", &image.manifest_media_type, image.manifest.clone());
+    reg.state.put_manifest(
+        "demo",
+        "v1",
+        &image.manifest_media_type,
+        image.manifest.clone(),
+    );
+    reg.state.put_manifest(
+        "demo",
+        "alpha",
+        &image.manifest_media_type,
+        image.manifest.clone(),
+    );
     let url = reg.docker_ref("demo", "latest");
 
-    let out = run_async(&[
-        "inspect",
-        "--insecure-policy",
-        "--tls-verify=false",
-        &url,
-    ])
-    .await;
+    let out = run_async(&["inspect", "--insecure-policy", "--tls-verify=false", &url]).await;
     assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
     let v = json_stdout(&out);
     assert_eq!(v["Name"], format!("{}/demo", reg.addr));
@@ -296,7 +349,9 @@ async fn inspect_registry_lists_tags_and_no_tags_and_raw() {
 async fn inspect_unknown_images_exit_two() {
     let tmp = tempfile::tempdir().unwrap();
     let image = FixtureImage::single("latest", b"inspect-missing", true);
-    image.write_oci(&tmp.path().join("oci"), Some("tag")).unwrap();
+    image
+        .write_oci(&tmp.path().join("oci"), Some("tag"))
+        .unwrap();
     let spec = format!("oci:{}:missing", tmp.path().join("oci").display());
     let out = run_async(&["inspect", "--insecure-policy", &spec]).await;
     assert_eq!(code(&out), 2, "stderr: {}", stderr(&out));
@@ -310,13 +365,7 @@ async fn inspect_unknown_images_exit_two() {
     let image = FixtureImage::single("latest", b"inspect-404", true);
     reg.state.seed(&image, "demo", "latest");
     let url = reg.docker_ref("demo", "missing");
-    let out = run_async(&[
-        "inspect",
-        "--insecure-policy",
-        "--tls-verify=false",
-        &url,
-    ])
-    .await;
+    let out = run_async(&["inspect", "--insecure-policy", "--tls-verify=false", &url]).await;
     assert_eq!(code(&out), 2, "stderr: {}", stderr(&out));
     let err = stderr(&out).to_ascii_lowercase();
     assert!(
@@ -340,7 +389,8 @@ async fn inspect_manifest_list_selects_platform_and_raw_returns_index() {
     let amd = FixtureImage::single("latest", b"multi-amd64", true);
     let arm = FixtureImage::single("arm", b"multi-arm64", true);
     let dir = tmp.path().join("oci-index");
-    amd.write_oci_index(&dir, Some(&arm), Some("multi")).unwrap();
+    amd.write_oci_index(&dir, Some(&arm), Some("multi"))
+        .unwrap();
     let (index_bytes, index_digest) = amd.index(Some(&arm));
     let spec = format!("oci:{}:multi", dir.display());
 

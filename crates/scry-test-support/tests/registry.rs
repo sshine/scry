@@ -16,7 +16,13 @@ async fn seed_and_pull_manifest_blob_and_tags() {
     assert_eq!(resp.status(), 200);
     let body: serde_json::Value = resp.json().await.expect("json");
     assert_eq!(body["name"], "demo");
-    assert!(body["tags"].as_array().expect("tags").iter().any(|t| t == "latest"));
+    assert!(
+        body["tags"]
+            .as_array()
+            .expect("tags")
+            .iter()
+            .any(|t| t == "latest")
+    );
 
     let resp = client
         .get(format!("{}/v2/demo/manifests/latest", reg.base_url))
@@ -92,7 +98,9 @@ async fn push_upload_and_manifest() {
             .send()
             .await
             .expect("finish upload");
-        let status = put.status(); let text = put.text().await.unwrap_or_default(); assert_eq!(status, 201, "body={text}");
+        let status = put.status();
+        let text = put.text().await.unwrap_or_default();
+        assert_eq!(status, 201, "body={text}");
         assert!(reg.state.blob(digest).is_some());
     }
     let resp = client

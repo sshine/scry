@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 mod common;
 use std::fs;
 
@@ -43,24 +45,35 @@ async fn push_dir_to_fake_registry_and_list_tags() {
     assert_eq!(media_type, image.manifest_media_type);
     assert_eq!(stored, image.manifest);
     assert!(
-        reg.state.manifest("repo/img", &image.manifest_digest).is_some(),
+        reg.state
+            .manifest("repo/img", &image.manifest_digest)
+            .is_some(),
         "digest manifest reference should be stored"
     );
     assert_eq!(reg.state.blob(&image.config_digest).unwrap(), image.config);
-    assert_eq!(reg.state.blob(&image.layers[0].0).unwrap(), image.layers[0].1);
+    assert_eq!(
+        reg.state.blob(&image.layers[0].0).unwrap(),
+        image.layers[0].1
+    );
     assert_eq!(reg.state.tags("repo/img"), vec!["tagged".to_string()]);
 
     let requests = reg.state.requests();
     assert!(
-        requests.iter().any(|r| r.method == "POST" && r.path == "/v2/repo/img/blobs/uploads/"),
+        requests
+            .iter()
+            .any(|r| r.method == "POST" && r.path == "/v2/repo/img/blobs/uploads/"),
         "expected blob upload POST: {requests:?}"
     );
     assert!(
-        requests.iter().any(|r| r.method == "PATCH" && r.path.starts_with("/v2/repo/img/blobs/uploads/")),
+        requests
+            .iter()
+            .any(|r| r.method == "PATCH" && r.path.starts_with("/v2/repo/img/blobs/uploads/")),
         "expected blob upload PATCH: {requests:?}"
     );
     assert!(
-        requests.iter().any(|r| r.method == "PUT" && r.path == "/v2/repo/img/manifests/tagged"),
+        requests
+            .iter()
+            .any(|r| r.method == "PUT" && r.path == "/v2/repo/img/manifests/tagged"),
         "expected manifest PUT: {requests:?}"
     );
 
@@ -73,7 +86,7 @@ async fn push_dir_to_fake_registry_and_list_tags() {
     .await;
     assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
     let body: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
-    assert_eq!(body["Repository"], "repo/img");
+    assert_eq!(body["Repository"], format!("{}/repo/img", reg.addr));
     assert_eq!(body["Tags"], serde_json::json!(["tagged"]));
 }
 
@@ -98,7 +111,10 @@ async fn push_digestfile_and_quiet() {
     .await;
     assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
     assert_eq!(stdout(&out), "");
-    assert_eq!(fs::read_to_string(&digest_file).unwrap(), image.manifest_digest);
+    assert_eq!(
+        fs::read_to_string(&digest_file).unwrap(),
+        image.manifest_digest
+    );
     assert_eq!(
         reg.state.manifest("repo", "digest").unwrap().1,
         image.manifest
@@ -115,7 +131,11 @@ async fn push_digestfile_and_quiet() {
     ])
     .await;
     assert_eq!(code(&out), 1);
-    assert!(stderr(&out).starts_with("Error: "), "stderr: {}", stderr(&out));
+    assert!(
+        stderr(&out).starts_with("Error: "),
+        "stderr: {}",
+        stderr(&out)
+    );
 }
 
 #[tokio::test]
@@ -140,7 +160,10 @@ async fn pull_fake_registry_to_dir_and_oci() {
         stdout(&out),
         progress(&image.layers[0].0, &image.config_digest)
     );
-    assert_eq!(fs::read(out_dir.join("manifest.json")).unwrap(), image.manifest);
+    assert_eq!(
+        fs::read(out_dir.join("manifest.json")).unwrap(),
+        image.manifest
+    );
     assert_eq!(
         fs::read(out_dir.join(image.layers[0].0.trim_start_matches("sha256:"))).unwrap(),
         image.layers[0].1
@@ -165,10 +188,7 @@ async fn pull_fake_registry_to_dir_and_oci() {
     assert_eq!(stdout(&out), "");
     let index: serde_json::Value =
         serde_json::from_slice(&fs::read(oci_dir.join("index.json")).unwrap()).unwrap();
-    assert_eq!(
-        index["manifests"][0]["digest"],
-        image.manifest_digest
-    );
+    assert_eq!(index["manifests"][0]["digest"], image.manifest_digest);
     assert_eq!(
         index["manifests"][0]["annotations"]["org.opencontainers.image.ref.name"],
         "pulled"
@@ -211,12 +231,16 @@ async fn push_and_pull_with_basic_auth_creds() {
     ])
     .await;
     assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
-    assert_eq!(reg.state.manifest("private/img", "v1").unwrap().1, image.manifest);
+    assert_eq!(
+        reg.state.manifest("private/img", "v1").unwrap().1,
+        image.manifest
+    );
     let requests = reg.state.requests();
     assert!(
-        requests
-            .iter()
-            .any(|r| r.authorization.as_deref().is_some_and(|a| a.starts_with("Basic "))),
+        requests.iter().any(|r| r
+            .authorization
+            .as_deref()
+            .is_some_and(|a| a.starts_with("Basic "))),
         "expected Basic Authorization headers: {requests:?}"
     );
 
@@ -233,7 +257,10 @@ async fn push_and_pull_with_basic_auth_creds() {
     ])
     .await;
     assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
-    assert_eq!(fs::read(pull_dir.join("manifest.json")).unwrap(), image.manifest);
+    assert_eq!(
+        fs::read(pull_dir.join("manifest.json")).unwrap(),
+        image.manifest
+    );
 
     // Using an authfile populated by `login` also works.
     let authfile = tmp.path().join("auth.json");
@@ -263,7 +290,10 @@ async fn push_and_pull_with_basic_auth_creds() {
     ])
     .await;
     assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
-    assert_eq!(fs::read(pull_dir2.join("manifest.json")).unwrap(), image.manifest);
+    assert_eq!(
+        fs::read(pull_dir2.join("manifest.json")).unwrap(),
+        image.manifest
+    );
 }
 
 #[tokio::test]
@@ -330,7 +360,10 @@ async fn push_and_pull_with_bearer_auth_creds() {
     ])
     .await;
     assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
-    assert_eq!(reg.state.manifest("bearer/repo", "v1").unwrap().1, image.manifest);
+    assert_eq!(
+        reg.state.manifest("bearer/repo", "v1").unwrap().1,
+        image.manifest
+    );
     let requests = reg.state.requests();
     assert!(
         requests.iter().any(|r| r.path == "/token"),
@@ -356,7 +389,10 @@ async fn push_and_pull_with_bearer_auth_creds() {
     ])
     .await;
     assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
-    assert_eq!(fs::read(pull_dir.join("manifest.json")).unwrap(), image.manifest);
+    assert_eq!(
+        fs::read(pull_dir.join("manifest.json")).unwrap(),
+        image.manifest
+    );
 }
 
 #[tokio::test]
@@ -373,7 +409,11 @@ async fn copy_registry_404_is_image_not_found() {
     ])
     .await;
     assert_eq!(code(&out), 2, "stderr: {}", stderr(&out));
-    assert!(stderr(&out).starts_with("Error: "), "stderr: {}", stderr(&out));
+    assert!(
+        stderr(&out).starts_with("Error: "),
+        "stderr: {}",
+        stderr(&out)
+    );
 }
 
 #[tokio::test]
@@ -391,5 +431,8 @@ async fn local_to_local_requires_known_transport_and_does_not_need_auth() {
     ])
     .await;
     assert_success(&out);
-    assert_eq!(fs::read(out_dir.join("manifest.json")).unwrap(), image.manifest);
+    assert_eq!(
+        fs::read(out_dir.join("manifest.json")).unwrap(),
+        image.manifest
+    );
 }

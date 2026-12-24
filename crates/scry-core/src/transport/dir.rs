@@ -96,7 +96,9 @@ fn signature_path(dir: &Path, index: usize, instance: Option<&Digest>) -> PathBu
 fn read_manifest_file(path: &Path) -> Result<RawManifest> {
     let bytes =
         fs::read(path).map_err(|e| Error::Other(format!("open {}: {e}", path.display())))?;
-    RawManifest::new(bytes, None)
+    let raw = RawManifest::new(bytes, None)?;
+    super::validate_manifest_media_type(&raw, None)?;
+    Ok(raw)
 }
 
 /// Source for `dir:<path>`.

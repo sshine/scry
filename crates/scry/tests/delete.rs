@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 mod common;
 use std::fs;
 
@@ -13,15 +15,13 @@ async fn delete_registry_image_by_tag() {
     reg.state.seed(&image, "repo/img", "latest");
     let url = reg.docker_ref("repo/img", "latest");
     assert!(reg.state.manifest("repo/img", "latest").is_some());
-    assert!(reg.state.manifest("repo/img", &image.manifest_digest).is_some());
+    assert!(
+        reg.state
+            .manifest("repo/img", &image.manifest_digest)
+            .is_some()
+    );
 
-    let out = run_async(&[
-        "delete",
-        "--insecure-policy",
-        "--tls-verify=false",
-        &url,
-    ])
-    .await;
+    let out = run_async(&["delete", "--insecure-policy", "--tls-verify=false", &url]).await;
     assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
     assert!(stdout(&out).is_empty());
     assert!(
@@ -29,26 +29,27 @@ async fn delete_registry_image_by_tag() {
         "tag should be removed"
     );
     assert!(
-        reg.state.manifest("repo/img", &image.manifest_digest).is_none(),
+        reg.state
+            .manifest("repo/img", &image.manifest_digest)
+            .is_none(),
         "digest manifest should be removed"
     );
     let requests = reg.state.requests();
     assert!(
-        requests.iter().any(|r| r.method == "DELETE"
-            && r.path.starts_with("/v2/repo/img/manifests/")),
+        requests
+            .iter()
+            .any(|r| r.method == "DELETE" && r.path.starts_with("/v2/repo/img/manifests/")),
         "expected DELETE manifest request: {requests:?}"
     );
 
     // Deleting again reports a not-found error with exit code 2.
-    let out = run_async(&[
-        "delete",
-        "--insecure-policy",
-        "--tls-verify=false",
-        &url,
-    ])
-    .await;
+    let out = run_async(&["delete", "--insecure-policy", "--tls-verify=false", &url]).await;
     assert_eq!(code(&out), 2, "stderr: {}", stderr(&out));
-    assert!(stderr(&out).starts_with("Error: "), "stderr: {}", stderr(&out));
+    assert!(
+        stderr(&out).starts_with("Error: "),
+        "stderr: {}",
+        stderr(&out)
+    );
 }
 
 #[tokio::test]

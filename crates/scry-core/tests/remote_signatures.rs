@@ -44,11 +44,7 @@ fn reference_for(registry: &FakeRegistry, repo: &str) -> ImageReference {
 }
 
 fn raw_manifest(image: &FixtureImage) -> RawManifest {
-    RawManifest::new(
-        image.manifest.clone(),
-        Some(&image.manifest_media_type),
-    )
-    .unwrap()
+    RawManifest::new(image.manifest.clone(), Some(&image.manifest_media_type)).unwrap()
 }
 
 fn map_with_signature(signature: &str) -> BTreeMap<String, String> {
@@ -125,13 +121,16 @@ async fn lookaside_uses_at_layout_staging_and_removes_stale_signatures() {
         std::fs::read(expected_dir.join("signature-2")).unwrap(),
         sig2
     );
-    assert!(!lookaside_root.exists(), "writes must go to lookaside-staging");
+    assert!(
+        !lookaside_root.exists(),
+        "writes must go to lookaside-staging"
+    );
 
     // Rewriting with one signature removes the stale trailing signature-2.
     let sig3 = ImageSignature::SimpleSigning(b"simple-signature-three".to_vec())
         .to_blob()
         .unwrap();
-    dest.put_signatures(None, &[sig3.clone()])
+    dest.put_signatures(None, std::slice::from_ref(&sig3))
         .await
         .unwrap();
     assert_eq!(
@@ -171,13 +170,10 @@ async fn lookaside_uses_at_layout_staging_and_removes_stale_signatures() {
         .to_blob()
         .unwrap();
     direct_dest
-        .put_signatures(None, &[sig4.clone()])
+        .put_signatures(None, std::slice::from_ref(&sig4))
         .await
         .unwrap();
-    assert_eq!(
-        std::fs::read(read_dir.join("signature-1")).unwrap(),
-        sig4
-    );
+    assert_eq!(std::fs::read(read_dir.join("signature-1")).unwrap(), sig4);
     assert!(!read_dir.join("signature-2").exists());
 
     // Empty signature list is a no-op (matching containers/image).
@@ -185,8 +181,7 @@ async fn lookaside_uses_at_layout_staging_and_removes_stale_signatures() {
     assert!(read_dir.join("signature-1").exists());
 
     // Direct path helper matches the expected layout.
-    let expected_path =
-        lookaside_signature_path(&staging_root, "repo", &digest, 0).unwrap();
+    let expected_path = lookaside_signature_path(&staging_root, "repo", &digest, 0).unwrap();
     assert_eq!(expected_path, expected_dir.join("signature-1"));
 }
 
@@ -204,10 +199,11 @@ async fn sigstore_attachments_push_pull_append_and_disable() {
         lookaside_root.display()
     );
     let config = parse_yaml(&yaml);
+    let disabled_lookaside = dir.path().join("lookaside-disabled");
     let disabled_config = parse_yaml(&format!(
         "docker:\n  \"{}/repo\":\n    lookaside: file://{}\n    use-sigstore-attachments: false\n",
         registry.addr,
-        lookaside_root.display()
+        disabled_lookaside.display()
     ));
 
     let payload1 = b"{\"critical\":{\"type\":\"cosign container image signature\"}}".to_vec();
@@ -226,8 +222,10 @@ async fn sigstore_attachments_push_pull_append_and_disable() {
         .unwrap();
 
     // Simple signing went to lookaside.
-    let lookaside_path =
-        lookaside_root.join(format!("repo@sha256={}", image.manifest_digest.strip_prefix("sha256:").unwrap()));
+    let lookaside_path = lookaside_root.join(format!(
+        "repo@sha256={}",
+        image.manifest_digest.strip_prefix("sha256:").unwrap()
+    ));
     assert_eq!(
         std::fs::read(lookaside_path.join("signature-1")).unwrap(),
         simple
@@ -280,23 +278,24 @@ async fn sigstore_attachments_push_pull_append_and_disable() {
     );
 
     // Appending a second signature keeps the first layer and updates config.
-    let payload2 = b"{\"critical\":{\"type\":\"cosign container image signature\"},\"n\":2}".to_vec();
+    let payload2 =
+        b"{\"critical\":{\"type\":\"cosign container image signature\"},\"n\":2}".to_vec();
     let sig2 = sigstore_signature(&payload2, "c2lnbmF0dXJlMg==");
     let blob2 = blob_of(&sig2);
     let manifest_digest = Digest::parse(&image.manifest_digest).unwrap();
-    dest.put_signatures(Some(&manifest_digest), &[blob2.clone()])
+    dest.put_signatures(Some(&manifest_digest), std::slice::from_ref(&blob2))
         .await
         .unwrap();
 
-    let (_, manifest_body2) = registry
-        .state
-        .manifest("repo", &attachment_tag)
-        .unwrap();
+    let (_, manifest_body2) = registry.state.manifest("repo", &attachment_tag).unwrap();
     let manifest2: serde_json::Value = serde_json::from_slice(&manifest_body2).unwrap();
     let layers2 = manifest2["layers"].as_array().unwrap();
     assert_eq!(layers2.len(), 2);
     assert_eq!(layers2[0], layers[0]);
-    assert_eq!(layers2[1]["digest"], Digest::from_bytes(&payload2).to_string());
+    assert_eq!(
+        layers2[1]["digest"],
+        Digest::from_bytes(&payload2).to_string()
+    );
     let config_digest2 = manifest2["config"]["digest"].as_str().unwrap();
     let config_blob2 = registry.state.blob(config_digest2).unwrap();
     let config_json2: serde_json::Value = serde_json::from_slice(&config_blob2).unwrap();
@@ -306,13 +305,10 @@ async fn sigstore_attachments_push_pull_append_and_disable() {
     );
 
     // Duplicate signature does not add another layer.
-    dest.put_signatures(Some(&manifest_digest), &[blob2.clone()])
+    dest.put_signatures(Some(&manifest_digest), std::slice::from_ref(&blob2))
         .await
         .unwrap();
-    let (_, manifest_body3) = registry
-        .state
-        .manifest("repo", &attachment_tag)
-        .unwrap();
+    let (_, manifest_body3) = registry.state.manifest("repo", &attachment_tag).unwrap();
     let manifest3: serde_json::Value = serde_json::from_slice(&manifest_body3).unwrap();
     assert_eq!(manifest3["layers"].as_array().unwrap().len(), 2);
 
@@ -329,7 +325,7 @@ async fn sigstore_attachments_push_pull_append_and_disable() {
         .await
         .unwrap();
     let err = disabled_dest
-        .put_signatures(None, &[blob1.clone()])
+        .put_signatures(None, std::slice::from_ref(&blob1))
         .await
         .unwrap_err();
     assert!(
@@ -444,8 +440,9 @@ async fn lookaside_http_read_and_write_rejection() {
 fn storage_path_and_url_helpers_include_at_sign() {
     let digest = format!("sha256:{}", "a".repeat(64));
     let hex = "a".repeat(64);
-    let path = lookaside_signature_path(PathBuf::from("/var/lib").as_path(), "org/repo", &digest, 2)
-        .unwrap();
+    let path =
+        lookaside_signature_path(PathBuf::from("/var/lib").as_path(), "org/repo", &digest, 2)
+            .unwrap();
     assert_eq!(
         path,
         PathBuf::from(format!("/var/lib/org/repo@sha256={hex}/signature-3"))
@@ -463,9 +460,14 @@ fn storage_path_and_url_helpers_include_at_sign() {
 // Keep imports used even if signature helpers are adjusted.
 #[test]
 fn helper_sanity() {
-    assert_eq!(manifest_digest(b"x"), format!("sha256:{}", scry_test_support::fixtures::sha256_hex(b"x")));
     assert_eq!(
-        detect_media_type(b"{\"schemaVersion\":2,\"mediaType\":\"application/vnd.oci.image.manifest.v1+json\"}"),
+        manifest_digest(b"x"),
+        format!("sha256:{}", scry_test_support::fixtures::sha256_hex(b"x"))
+    );
+    assert_eq!(
+        detect_media_type(
+            b"{\"schemaVersion\":2,\"mediaType\":\"application/vnd.oci.image.manifest.v1+json\"}"
+        ),
         Some(OCI_MANIFEST_MEDIA_TYPE.to_string())
     );
     let _ = base64::engine::general_purpose::STANDARD.encode("x");

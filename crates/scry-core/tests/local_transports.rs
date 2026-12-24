@@ -901,14 +901,13 @@ async fn tarball_destination_and_unsupported_transports() {
     );
     assert!(matches!(err, Err(Error::Unsupported(_))));
 
-    for spec in [
-        "containers-storage:localhost/foo:latest",
-        "docker-daemon:alpine:latest",
-        "sif:/tmp/foo.sif",
-    ] {
-        let err = transport::open_source_from_str(spec, &sys);
-        assert!(matches!(err, Err(Error::Unsupported(_))));
-    }
+    let err = transport::open_source_from_str("containers-storage:localhost/foo:latest", &sys);
+    assert!(matches!(err, Err(Error::Unsupported(_))));
+    // docker-daemon: and sif: are implemented; they now fail on missing
+    // daemon/socket/file rather than reporting an unsupported transport.
+    assert!(transport::open_source_from_str("sif:/tmp/foo.sif", &sys).is_err());
+    // docker-daemon sources download lazily on the first manifest/blob call.
+    assert!(transport::open_source_from_str("docker-daemon:alpine:latest", &sys).is_ok());
 }
 
 #[tokio::test]

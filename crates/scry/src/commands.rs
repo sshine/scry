@@ -1,9 +1,7 @@
-use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 
 use scry_core::auth::{self as core_auth, LoginOptions, LogoutOptions};
-use scry_core::compression::CompressionAlgorithm;
 use scry_core::copy::{
     CopyOptions, CryptoOptions, MultiArchSelection, PlatformFilter, SigningOptions, copy_image,
 };
@@ -13,16 +11,16 @@ use scry_core::sync::{SyncEndpointOptions, SyncOptions};
 use scry_core::transport::delete_image;
 
 use crate::cli::{
-    Cli, Command, CopyArgs, DeleteArgs, DestImageArgs, GenerateSigstoreKeyArgs, GlobalArgs,
-    InspectArgs, LayersArgs, ListTagsArgs, LoginArgs, LogoutArgs, ManifestDigestArgs, RetryArgs,
-    StandaloneSignArgs, StandaloneVerifyArgs, SyncArgs, UntrustedSignatureDumpArgs,
+    Cli, Command, CopyArgs, DeleteArgs, GenerateSigstoreKeyArgs, GlobalArgs, InspectArgs,
+    LayersArgs, ListTagsArgs, LoginArgs, LogoutArgs, ManifestDigestArgs, StandaloneSignArgs,
+    StandaloneVerifyArgs, SyncArgs, UntrustedSignatureDumpArgs,
 };
 use crate::context::{
     EndpointOptions, build_registry_client, map_auth_error, map_registry_error,
     open_destination_endpoint, open_source_endpoint,
 };
 use crate::error::{CliError, CliResult};
-use crate::inspect::{InspectOutput, inspect_output, json_pretty, pretty_config};
+use crate::inspect::{inspect_output, json_pretty, pretty_config};
 use crate::template;
 
 pub async fn dispatch(global: GlobalArgs, command: Command) -> CliResult<()> {
@@ -73,13 +71,29 @@ fn warn(message: &str) {
     eprintln!("WARN[0000] {message}");
 }
 
+fn deprecated_tls_verify_warning() {
+    warn("'--tls-verify' is deprecated, instead use: --src-tls-verify, --dest-tls-verify");
+}
+
+fn apply_tls_verify_fallback(
+    mut endpoint: EndpointOptions,
+    command_tls_verify: Option<bool>,
+    global: &GlobalArgs,
+) -> EndpointOptions {
+    if endpoint.tls_verify.is_none() {
+        endpoint.tls_verify = command_tls_verify.or(global.deprecated_tls_verify);
+    }
+    endpoint
+}
+
 fn manifest_digest_command(args: ManifestDigestArgs) -> CliResult<()> {
-    let Some(path) = args.manifest_file else {
+    if args.arguments.len() != 1 {
         return Err(usage_err(
             "manifest-digest",
             "exactly one argument expected",
         ));
-    };
+    }
+    let path = args.arguments[0].clone();
     let bytes = std::fs::read(&path)
         .map_err(|e| CliError::new(format!("reading manifest from {}: {e}", path.display())))?;
     let digest = match RawManifest::new(bytes.clone(), None) {
@@ -107,15 +121,15 @@ fn platform_from_global(global: &GlobalArgs) -> Platform {
 }
 
 async fn inspect_command(global: &GlobalArgs, args: InspectArgs) -> CliResult<()> {
-    let Some(image_name) = args.image_name else {
+    if args.arguments.len() != 1 {
         return Err(usage_err("inspect", "exactly one argument expected"));
-    };
-    if args.raw && args.format.is_some() {
-        return Err(CliError::new(
-            "raw output does not support format option",
-        ));
     }
-    let endpoint = EndpointOptions::from_image(&args.image, None);
+    let image_name = args.arguments[0].clone();
+    if args.raw && args.format.is_some() {
+        return Err(CliError::new("raw output does not support format option"));
+    }
+    let endpoint =
+        apply_tls_verify_fallback(EndpointOptions::from_image(&args.image, None), None, global);
     let opened = open_source_endpoint(global, endpoint, &image_name, None, Some(&args.retry))?;
     let raw_manifest = opened
         .source
@@ -130,14 +144,79 @@ async fn inspect_command(global: &GlobalArgs, args: InspectArgs) -> CliResult<()
         return Ok(());
     }
 
+    let is_schema1 = matches!(
+        raw_manifest.kind(),
+        scry_core::manifest::ManifestKind::DockerV1
+            | scry_core::manifest::ManifestKind::DockerV1Signed
+    );
+    if is_schema1 {
+        let mut repo_tags = Vec::new();
+        if !args.no_tags
+            && let Some(docker) = opened.reference.docker_reference()
+            && matches!(opened.reference.transport(), Transport::Docker)
+        {
+            let (client, registry_ref) =
+                build_registry_client(global, &opened.endpoint, docker, Some(&args.retry))?;
+            if let Ok(mut tags) = client.list_tags(&registry_ref.repository).await {
+                tags.sort();
+                repo_tags = tags;
+            }
+        }
+        let algorithm = match &args.manifest_digest {
+            Some(name) => Some(
+                scry_core::digest::Algorithm::parse(name)
+                    .map_err(|e| prefixed_core_err("computing manifest digest", e))?,
+            ),
+            None => None,
+        };
+        let digest = raw_manifest
+            .manifest_digest(algorithm)
+            .map_err(|e| prefixed_core_err("computing manifest digest", e))?;
+        let name = opened
+            .reference
+            .docker_reference()
+            .map(|d| d.name())
+            .unwrap_or_default();
+        if args.config {
+            if args.raw {
+                return Ok(());
+            }
+            let config_bytes = crate::inspect::schema1_config_bytes(&raw_manifest.bytes)?;
+            if let Some(format) = &args.format
+                && !is_json_format(format)
+            {
+                let value = config_template_value(&config_bytes)?;
+                print!("{}", template::render(format, &value)?);
+                return Ok(());
+            }
+            print!("{}", pretty_config(&config_bytes)?);
+            return Ok(());
+        }
+        let output = crate::inspect::inspect_schema1_output(
+            &raw_manifest.bytes,
+            digest.to_string(),
+            name,
+            repo_tags,
+        )?;
+        if let Some(format) = &args.format
+            && !is_json_format(format)
+        {
+            let value = crate::inspect::inspect_template_value(&output)?;
+            print!("{}", template::render(format, &value)?);
+            return Ok(());
+        }
+        print!("{}", json_pretty(&output)?);
+        return Ok(());
+    }
+
     let platform = platform_from_global(global);
     let (instance_manifest, instance_digest_opt) = if raw_manifest.is_index() {
         let index = raw_manifest
             .as_index()
             .map_err(|e| prefixed_core_err("parsing manifest for image", e))?;
-        let idx = index
-            .select_instance(Some(&platform))
-            .map_err(|e| prefixed_core_err("parsing manifest for image: choosing image instance", e))?;
+        let idx = index.select_instance(Some(&platform)).map_err(|e| {
+            prefixed_core_err("parsing manifest for image: choosing image instance", e)
+        })?;
         let descriptor = &index.manifests[idx];
         let manifest = opened
             .source
@@ -159,19 +238,21 @@ async fn inspect_command(global: &GlobalArgs, args: InspectArgs) -> CliResult<()
         .map_err(|e| prefixed_core_err("reading configuration blob", e))?;
 
     if args.config && args.raw {
-        std::io::stdout()
-            .write_all(&config_bytes)
-            .map_err(|e| CliError::new(format!("writing configuration blob to standard output: {e}")))?;
+        std::io::stdout().write_all(&config_bytes).map_err(|e| {
+            CliError::new(format!(
+                "writing configuration blob to standard output: {e}"
+            ))
+        })?;
         return Ok(());
     }
 
     if args.config {
-        if let Some(format) = &args.format {
-            if !is_json_format(format) {
-                let value = config_template_value(&config_bytes)?;
-                print!("{}", template::render(format, &value)?);
-                return Ok(());
-            }
+        if let Some(format) = &args.format
+            && !is_json_format(format)
+        {
+            let value = config_template_value(&config_bytes)?;
+            print!("{}", template::render(format, &value)?);
+            return Ok(());
         }
         print!("{}", pretty_config(&config_bytes)?);
         return Ok(());
@@ -190,22 +271,20 @@ async fn inspect_command(global: &GlobalArgs, args: InspectArgs) -> CliResult<()
 
     let mut repo_tags = Vec::new();
     if !args.no_tags
+        && matches!(opened.reference.transport(), Transport::Docker)
         && let Some(docker) = opened.reference.docker_reference()
-        && !matches!(opened.reference.transport(), Transport::DockerArchive)
     {
-        if matches!(opened.reference.transport(), Transport::Docker) {
-            let (client, registry_ref) =
-                build_registry_client(global, &opened.endpoint, docker, Some(&args.retry))?;
-            match client.list_tags(&registry_ref.repository).await {
-                Ok(mut tags) => {
-                    tags.sort();
-                    repo_tags = tags;
-                }
-                Err(error) => {
-                    warn(&format!(
-                        "Registry disallows tag list retrieval; skipping: {error}"
-                    ));
-                }
+        let (client, registry_ref) =
+            build_registry_client(global, &opened.endpoint, docker, Some(&args.retry))?;
+        match client.list_tags(&registry_ref.repository).await {
+            Ok(mut tags) => {
+                tags.sort();
+                repo_tags = tags;
+            }
+            Err(error) => {
+                warn(&format!(
+                    "Registry disallows tag list retrieval; skipping: {error}"
+                ));
             }
         }
     }
@@ -224,12 +303,12 @@ async fn inspect_command(global: &GlobalArgs, args: InspectArgs) -> CliResult<()
         repo_tags,
     )?;
 
-    if let Some(format) = &args.format {
-        if !is_json_format(format) {
-            let value = crate::inspect::inspect_template_value(&output)?;
-            print!("{}", template::render(format, &value)?);
-            return Ok(());
-        }
+    if let Some(format) = &args.format
+        && !is_json_format(format)
+    {
+        let value = crate::inspect::inspect_template_value(&output)?;
+        print!("{}", template::render(format, &value)?);
+        return Ok(());
     }
     print!("{}", json_pretty(&output)?);
     let _ = instance_digest_opt;
@@ -237,7 +316,7 @@ async fn inspect_command(global: &GlobalArgs, args: InspectArgs) -> CliResult<()
 }
 
 fn is_json_format(format: &str) -> bool {
-    format.trim().is_empty() || format.trim() == "json" || format.trim() == "{{json .}}"
+    format.trim().is_empty() || format.trim().eq_ignore_ascii_case("json")
 }
 
 fn config_template_value(config_bytes: &[u8]) -> CliResult<serde_json::Value> {
@@ -313,12 +392,13 @@ fn map_history(value: &serde_json::Value) -> serde_json::Value {
 }
 
 async fn list_tags_command(global: &GlobalArgs, args: ListTagsArgs) -> CliResult<()> {
-    let Some(source) = args.source_image else {
+    if args.arguments.len() != 1 {
         return Err(usage_err(
             "list-tags",
             "exactly one non-option argument expected",
         ));
-    };
+    }
+    let source = args.arguments[0].clone();
     let reference = ImageReference::parse(&source)
         .map_err(|e| CliError::new(format!("invalid {source:?}: {e}")))?;
     let endpoint = EndpointOptions {
@@ -329,7 +409,7 @@ async fn list_tags_command(global: &GlobalArgs, args: ListTagsArgs) -> CliResult
         password: args.password.clone(),
         registry_token: args.registry_token.clone(),
         no_creds: args.no_creds,
-        tls_verify: args.tls_verify,
+        tls_verify: args.tls_verify.or(global.deprecated_tls_verify),
         shared_blob_dir: None,
         daemon_host: None,
         preserve_digests: false,
@@ -383,12 +463,14 @@ struct ListTagsOutput {
 }
 
 async fn delete_command(global: &GlobalArgs, args: DeleteArgs) -> CliResult<()> {
-    let Some(image_name) = args.image_name else {
+    if args.arguments.len() != 1 {
         return Err(usage_err("delete", "exactly one argument expected"));
-    };
+    }
+    let image_name = args.arguments[0].clone();
     let reference = ImageReference::parse(&image_name)
         .map_err(|e| CliError::new(format!("invalid source name {image_name}: {e}")))?;
-    let endpoint = EndpointOptions::from_image(&args.image, None);
+    let endpoint =
+        apply_tls_verify_fallback(EndpointOptions::from_image(&args.image, None), None, global);
     match reference.spec() {
         ReferenceSpec::Docker(docker) => {
             let (client, registry_ref) =
@@ -407,9 +489,14 @@ async fn delete_command(global: &GlobalArgs, args: DeleteArgs) -> CliResult<()> 
 }
 
 async fn copy_command(global: &GlobalArgs, args: CopyArgs) -> CliResult<()> {
-    let (Some(source_name), Some(dest_name)) = (args.source, args.destination) else {
+    if args.arguments.len() != 2 {
         return Err(usage_err("copy", "exactly two arguments expected"));
-    };
+    }
+    if args.deprecated_tls_verify.is_some() {
+        deprecated_tls_verify_warning();
+    }
+    let source_name = args.arguments[0].clone();
+    let dest_name = args.arguments[1].clone();
     if args.all && args.multi_arch.is_some() {
         return Err(CliError::new(
             "cannot use --all and --multi-arch flags together",
@@ -439,13 +526,20 @@ async fn copy_command(global: &GlobalArgs, args: CopyArgs) -> CliResult<()> {
     }
     let multi_arch = parse_multi_arch(args.multi_arch.as_deref(), args.all)?;
 
-    let source_endpoint = EndpointOptions::from_src(&args.src, args.authfile.as_deref());
-    let mut dest_endpoint = EndpointOptions::from_dest(&args.dest, args.authfile.as_deref());
+    let source_endpoint = apply_tls_verify_fallback(
+        EndpointOptions::from_src(&args.src, args.authfile.as_deref()),
+        args.deprecated_tls_verify,
+        global,
+    );
+    let mut dest_endpoint = apply_tls_verify_fallback(
+        EndpointOptions::from_dest(&args.dest, args.authfile.as_deref()),
+        args.deprecated_tls_verify,
+        global,
+    );
     dest_endpoint.preserve_digests = args.preserve_digests;
     for tag in &args.additional_tag {
-        let reference = scry_core::reference::DockerReference::parse(tag).map_err(|e| {
-            CliError::new(format!("parsing additional-tag '{tag}': {e}"))
-        })?;
+        let reference = scry_core::reference::DockerReference::parse(tag)
+            .map_err(|e| CliError::new(format!("parsing additional-tag '{tag}': {e}")))?;
         let last_component = tag.rsplit('/').next().unwrap_or(tag);
         if !last_component.contains(':') {
             return Err(CliError::new(format!(
@@ -471,7 +565,9 @@ async fn copy_command(global: &GlobalArgs, args: CopyArgs) -> CliResult<()> {
         Some(&args.retry),
     )?;
 
-    if dst.reference.transport() == Transport::Dir && (args.dest.dest_compress || args.dest.dest_decompress) {
+    if dst.reference.transport() == Transport::Dir
+        && (args.dest.dest_compress || args.dest.dest_decompress)
+    {
         // handled via SystemContext
     }
     if dst.reference.transport() != Transport::Dir {
@@ -485,10 +581,7 @@ async fn copy_command(global: &GlobalArgs, args: CopyArgs) -> CliResult<()> {
 
     let (compression_format, force_compression_format) =
         crate::context::destination_compression_option(Some(&args.dest));
-    let default_compression = match dst.system_context.compression_algorithm {
-        CompressionAlgorithm::Gzip => CompressionAlgorithm::Gzip,
-        other => other,
-    };
+    let default_compression = dst.system_context.compression_algorithm;
 
     let options = CopyOptions {
         remove_signatures: args.remove_signatures,
@@ -579,9 +672,16 @@ fn parse_multi_arch(value: Option<&str>, all: bool) -> CliResult<MultiArchSelect
 }
 
 async fn login_command(global: &GlobalArgs, args: LoginArgs) -> CliResult<()> {
-    let Some(registry) = args.registry else {
-        return Err(CliError::new("please provide a registry to log in to"));
-    };
+    if args.arguments.is_empty() {
+        return Err(usage_err("login", "please provide a registry to log in to"));
+    }
+    if args.arguments.len() > 1 {
+        return Err(usage_err(
+            "login",
+            "login accepts only one registry to log in to",
+        ));
+    }
+    let registry = args.arguments[0].clone();
     let mut password = args.password.clone();
     if args.password_stdin {
         if password.is_some() {
@@ -601,7 +701,10 @@ async fn login_command(global: &GlobalArgs, args: LoginArgs) -> CliResult<()> {
         username: args.username,
         password,
         registry_token: None,
-        tls_verify: args.tls_verify.unwrap_or(true),
+        tls_verify: args
+            .tls_verify
+            .or(global.deprecated_tls_verify)
+            .unwrap_or(true),
         cert_dir: args.cert_dir.map(PathBuf::from),
         tls_details: global.tls_details.clone(),
         get_login: args.get_login,
@@ -623,21 +726,39 @@ async fn login_command(global: &GlobalArgs, args: LoginArgs) -> CliResult<()> {
 }
 
 async fn logout_command(global: &GlobalArgs, args: LogoutArgs) -> CliResult<()> {
+    if args.arguments.len() > 1 {
+        return Err(usage_err(
+            "logout",
+            "logout accepts only one registry to log out from",
+        ));
+    }
+    if !args.all && args.arguments.is_empty() {
+        return Err(usage_err(
+            "logout",
+            "please provide a registry to log out from",
+        ));
+    }
     let options = LogoutOptions {
         authfile: args.authfile.map(PathBuf::from),
         compat_auth_file: args.compat_auth_file.map(PathBuf::from),
         all: args.all,
         accept_repositories: true,
-        tls_verify: args.tls_verify.unwrap_or(true),
+        tls_verify: args
+            .tls_verify
+            .or(global.deprecated_tls_verify)
+            .unwrap_or(true),
     };
-    let outcome = core_auth::logout(args.registry.as_deref(), &options)
-        .map_err(map_auth_error)?;
+    let registry = args.arguments.first().map(String::as_str);
+    let outcome = core_auth::logout(registry, &options).map_err(map_auth_error)?;
     println!("{}", outcome.message());
     let _ = global;
     Ok(())
 }
 
 async fn generate_sigstore_key_command(args: GenerateSigstoreKeyArgs) -> CliResult<()> {
+    if !args.extra_arguments.is_empty() {
+        return Err(usage_err("generate-sigstore-key", "no arguments expected"));
+    }
     let Some(prefix) = args.output_prefix else {
         return Err(usage_err(
             "generate-sigstore-key",
@@ -678,17 +799,10 @@ async fn generate_sigstore_key_command(args: GenerateSigstoreKeyArgs) -> CliResu
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(
-            &private_key_path,
-            std::fs::Permissions::from_mode(0o600),
-        );
+        let _ = std::fs::set_permissions(&private_key_path, std::fs::Permissions::from_mode(0o600));
     }
-    std::fs::write(&pub_key_path, &keys.public_key).map_err(|e| {
-        CliError::new(format!(
-            "writing public key to {:?}: {e}",
-            pub_key_path
-        ))
-    })?;
+    std::fs::write(&pub_key_path, &keys.public_key)
+        .map_err(|e| CliError::new(format!("writing public key to {:?}: {e}", pub_key_path)))?;
     println!(
         "Key written to {:?} and {:?}",
         private_key_path, pub_key_path
@@ -733,19 +847,17 @@ fn prompt_passphrase(private_key_path: &str) -> CliResult<String> {
 }
 
 async fn standalone_sign_command(args: StandaloneSignArgs) -> CliResult<()> {
-    let (Some(manifest_path), Some(docker_reference), Some(fingerprint)) =
-        (args.manifest, args.docker_reference, args.key_fingerprint)
-    else {
+    if args.arguments.len() != 3 {
         return Err(usage_err(
             "standalone-sign",
             "exactly three arguments expected",
         ));
-    };
+    }
+    let manifest_path = PathBuf::from(&args.arguments[0]);
+    let docker_reference = args.arguments[1].clone();
+    let fingerprint = args.arguments[2].clone();
     let Some(output) = args.output else {
-        return Err(usage_err(
-            "standalone-sign",
-            "--output must be specified",
-        ));
+        return Err(usage_err("standalone-sign", "--output must be specified"));
     };
     let manifest = std::fs::read(&manifest_path)
         .map_err(|e| CliError::new(format!("reading {}: {e}", manifest_path.display())))?;
@@ -763,21 +875,17 @@ async fn standalone_sign_command(args: StandaloneSignArgs) -> CliResult<()> {
 }
 
 async fn standalone_verify_command(args: StandaloneVerifyArgs) -> CliResult<()> {
-    let (Some(manifest_path), Some(docker_reference), Some(fingerprints), Some(signature_path)) = (
-        args.manifest,
-        args.docker_reference,
-        args.key_fingerprints,
-        args.signature,
-    ) else {
+    if args.arguments.len() != 4 {
         return Err(usage_err(
             "standalone-verify",
             "exactly four arguments expected",
         ));
-    };
-    let expected_fingerprints: Vec<String> = fingerprints
-        .split(',')
-        .map(str::to_string)
-        .collect();
+    }
+    let manifest_path = PathBuf::from(&args.arguments[0]);
+    let docker_reference = args.arguments[1].clone();
+    let fingerprints = args.arguments[2].clone();
+    let signature_path = PathBuf::from(&args.arguments[3]);
+    let expected_fingerprints: Vec<String> = fingerprints.split(',').map(str::to_string).collect();
     if args.public_key_file.is_none()
         && expected_fingerprints.len() == 1
         && expected_fingerprints[0] == "any"
@@ -786,10 +894,18 @@ async fn standalone_verify_command(args: StandaloneVerifyArgs) -> CliResult<()> 
             "cannot use any fingerprint without a public key file",
         ));
     }
-    let manifest = std::fs::read(&manifest_path)
-        .map_err(|e| CliError::new(format!("reading manifest from {}: {e}", manifest_path.display())))?;
-    let signature = std::fs::read(&signature_path)
-        .map_err(|e| CliError::new(format!("reading signature from {}: {e}", signature_path.display())))?;
+    let manifest = std::fs::read(&manifest_path).map_err(|e| {
+        CliError::new(format!(
+            "reading manifest from {}: {e}",
+            manifest_path.display()
+        ))
+    })?;
+    let signature = std::fs::read(&signature_path).map_err(|e| {
+        CliError::new(format!(
+            "reading signature from {}: {e}",
+            signature_path.display()
+        ))
+    })?;
     let ring = match &args.public_key_file {
         Some(path) => {
             let pem = std::fs::read(path).map_err(|e| {
@@ -822,12 +938,13 @@ async fn standalone_verify_command(args: StandaloneVerifyArgs) -> CliResult<()> 
 }
 
 async fn untrusted_signature_dump_command(args: UntrustedSignatureDumpArgs) -> CliResult<()> {
-    let Some(path) = args.signature else {
+    if args.arguments.len() != 1 {
         return Err(usage_err(
             "untrusted-signature-dump-without-verification",
             "exactly one argument expected",
         ));
-    };
+    }
+    let path = args.arguments[0].clone();
     let bytes = std::fs::read(&path).map_err(|e| {
         CliError::new(format!(
             "reading untrusted signature from {}: {e}",
@@ -845,10 +962,13 @@ async fn untrusted_signature_dump_command(args: UntrustedSignatureDumpArgs) -> C
 
 async fn layers_command(global: &GlobalArgs, args: LayersArgs) -> CliResult<()> {
     eprintln!("DEPRECATED: skopeo layers is deprecated in favor of skopeo copy");
-    let Some(image_name) = args.image_name else {
+    if args.arguments.is_empty() {
         return Err(usage_err("layers", "at least one argument expected"));
-    };
-    let endpoint = EndpointOptions::from_image(&args.image, None);
+    }
+    let image_name = args.arguments[0].clone();
+    let layers = &args.arguments[1..];
+    let endpoint =
+        apply_tls_verify_fallback(EndpointOptions::from_image(&args.image, None), None, global);
     let opened = open_source_endpoint(global, endpoint, &image_name, None, Some(&args.retry))?;
     let raw = opened.source.manifest().await.map_err(cli_err)?;
     let platform = platform_from_global(global);
@@ -867,7 +987,7 @@ async fn layers_command(global: &GlobalArgs, args: LayersArgs) -> CliResult<()> 
     let config_digest = parsed.config.digest.clone();
 
     let mut blob_digests: Vec<scry_core::digest::Digest> = Vec::new();
-    if args.layers.is_empty() {
+    if layers.is_empty() {
         let mut seen = std::collections::BTreeSet::new();
         for layer in &parsed.layers {
             if seen.insert(layer.digest.clone()) {
@@ -876,7 +996,7 @@ async fn layers_command(global: &GlobalArgs, args: LayersArgs) -> CliResult<()> 
         }
         blob_digests.push(config_digest);
     } else {
-        for item in &args.layers {
+        for item in layers {
             let text = if item.starts_with("sha256:") || item.contains(':') {
                 item.clone()
             } else {
@@ -919,14 +1039,14 @@ async fn layers_command(global: &GlobalArgs, args: LayersArgs) -> CliResult<()> 
 }
 
 async fn sync_command(global: &GlobalArgs, args: SyncArgs) -> CliResult<()> {
-    let Some(source_arg) = args.source.as_ref() else {
+    if args.arguments.len() != 2 {
         return Err(usage_err("sync", "exactly two arguments expected"));
-    };
-    let Some(destination_arg) = args.destination.as_ref() else {
-        return Err(usage_err("sync", "exactly two arguments expected"));
-    };
-    let source = source_arg.clone();
-    let destination = destination_arg.clone();
+    }
+    if args.deprecated_tls_verify.is_some() {
+        deprecated_tls_verify_warning();
+    }
+    let source = args.arguments[0].clone();
+    let destination = args.arguments[1].clone();
 
     if let Some(format) = &args.format
         && !matches!(format.as_str(), "oci" | "v2s1" | "v2s2")
@@ -941,8 +1061,16 @@ async fn sync_command(global: &GlobalArgs, args: SyncArgs) -> CliResult<()> {
         ));
     }
 
-    let src_endpoint = EndpointOptions::from_src(&args.src, args.authfile.as_deref());
-    let dest_endpoint = EndpointOptions::from_dest(&args.dest, args.authfile.as_deref());
+    let src_endpoint = apply_tls_verify_fallback(
+        EndpointOptions::from_src(&args.src, args.authfile.as_deref()),
+        args.deprecated_tls_verify,
+        global,
+    );
+    let dest_endpoint = apply_tls_verify_fallback(
+        EndpointOptions::from_dest(&args.dest, args.authfile.as_deref()),
+        args.deprecated_tls_verify,
+        global,
+    );
     let map_endpoint = |endpoint: &EndpointOptions| SyncEndpointOptions {
         authfile: endpoint.authfile.as_ref().map(PathBuf::from),
         compat_auth_file: None,
@@ -978,9 +1106,7 @@ async fn sync_command(global: &GlobalArgs, args: SyncArgs) -> CliResult<()> {
         strip_removed_platforms: false,
         dest_compress: args.dest.dest_compress,
         dest_decompress: args.dest.dest_decompress,
-        dest_oci_accept_uncompressed_layers: args
-            .dest
-            .dest_oci_accept_uncompressed_layers,
+        dest_oci_accept_uncompressed_layers: args.dest.dest_oci_accept_uncompressed_layers,
         dest_compress_format: args.dest.dest_compress_format.clone(),
         dest_compress_level: args.dest.dest_compress_level,
         dest_force_compression_format: args.dest.dest_force_compress_format,
@@ -998,6 +1124,9 @@ async fn sync_command(global: &GlobalArgs, args: SyncArgs) -> CliResult<()> {
         },
         crypto: CryptoOptions::default(),
         quiet: false,
+        insecure_policy: global.insecure_policy,
+        policy_path: global.policy.clone(),
+        require_signed: global.require_signed,
         registries_conf: global.registries_conf.clone(),
         registries_conf_dir: None,
         registries_dir: global.registries_d.clone(),

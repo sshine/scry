@@ -10,8 +10,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 fn base64_encode(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] =
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
     for chunk in bytes.chunks(3) {
         let first = chunk[0];
@@ -246,12 +245,7 @@ async fn authfile_precedence_uses_src_authfile() {
     )
     .await;
     assert_success(&output);
-    assert!(
-        destination
-            .join("img:good")
-            .join("manifest.json")
-            .is_file()
-    );
+    assert!(destination.join("img:good").join("manifest.json").is_file());
     assert!(
         stderr_text(&output).contains("Synced 1 images from 1 sources"),
         "stderr:\n{}",
@@ -492,18 +486,8 @@ async fn keep_going_prints_errors_and_returns_aggregate_failure() {
         stderr.contains("sync failed due to previous reported error(s) for one or more images"),
         "stderr:\n{stderr}"
     );
-    assert!(
-        destination
-            .join("img:good")
-            .join("manifest.json")
-            .is_file()
-    );
-    assert!(
-        !destination
-            .join("img:bad")
-            .join("manifest.json")
-            .exists()
-    );
+    assert!(destination.join("img:good").join("manifest.json").is_file());
+    assert!(!destination.join("img:bad").join("manifest.json").exists());
 }
 
 #[tokio::test]
@@ -516,9 +500,7 @@ async fn missing_image_exits_with_code_two_without_keep_going() {
     let destination = temp.path().join("out");
     std::fs::write(
         &yaml_path,
-        format!(
-            "\"{proxy}\":\n  tls-verify: false\n  images:\n    org/img:\n      - missing\n"
-        ),
+        format!("\"{proxy}\":\n  tls-verify: false\n  images:\n    org/img:\n      - missing\n"),
     )
     .unwrap();
 
@@ -575,16 +557,25 @@ async fn rejects_dir_to_dir_missing_args_and_invalid_transports() {
     .await;
     assert_eq!(output.status.code(), Some(1));
     assert!(
-        stderr_text(&output).contains(
-            "sync from 'dir' to 'dir' not implemented, consider using rsync instead"
-        ),
+        stderr_text(&output)
+            .contains("sync from 'dir' to 'dir' not implemented, consider using rsync instead"),
         "stderr:\n{}",
         stderr_text(&output)
     );
 
     let output = run_scry(
         home.path(),
-        args(&["sync", "--append-suffix", "", "--src", "bogus", "--dest", "dir", "a", "b"]),
+        args(&[
+            "sync",
+            "--append-suffix",
+            "",
+            "--src",
+            "bogus",
+            "--dest",
+            "dir",
+            "a",
+            "b",
+        ]),
     )
     .await;
     assert_eq!(output.status.code(), Some(1));
@@ -594,7 +585,11 @@ async fn rejects_dir_to_dir_missing_args_and_invalid_transports() {
         stderr_text(&output)
     );
 
-    let output = run_scry(home.path(), args(&["sync", "--append-suffix", "", "a", "b"])).await;
+    let output = run_scry(
+        home.path(),
+        args(&["sync", "--append-suffix", "", "a", "b"]),
+    )
+    .await;
     assert_eq!(output.status.code(), Some(1));
     assert!(
         stderr_text(&output).contains("a source transport must be specified"),
@@ -602,7 +597,11 @@ async fn rejects_dir_to_dir_missing_args_and_invalid_transports() {
         stderr_text(&output)
     );
 
-    let output = run_scry(home.path(), args(&["sync", "--append-suffix", "", "--src", "dir", "a", "b"])).await;
+    let output = run_scry(
+        home.path(),
+        args(&["sync", "--append-suffix", "", "--src", "dir", "a", "b"]),
+    )
+    .await;
     assert_eq!(output.status.code(), Some(1));
     assert!(
         stderr_text(&output).contains("a destination transport must be specified"),

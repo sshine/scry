@@ -1,5 +1,4 @@
 use std::path::PathBuf;
-use std::time::Duration;
 
 use scry_core::auth::{
     AuthError, AuthFileOptions, Credentials, lookup_credentials, resolve_auth_paths,
@@ -35,7 +34,10 @@ pub struct EndpointOptions {
 impl EndpointOptions {
     pub fn from_image(args: &ImageArgs, shared_authfile: Option<&str>) -> Self {
         Self {
-            authfile: args.authfile.clone().or_else(|| shared_authfile.map(str::to_string)),
+            authfile: args
+                .authfile
+                .clone()
+                .or_else(|| shared_authfile.map(str::to_string)),
             cert_dir: args.cert_dir.clone(),
             creds: args.creds.clone(),
             username: args.username.clone(),
@@ -177,6 +179,9 @@ pub fn build_system_context(
     }
     sys.preserve_digests = endpoint.preserve_digests;
     sys.docker_archive_additional_tags = endpoint.additional_tags.clone();
+    sys.docker_daemon_host = endpoint.daemon_host.clone();
+    sys.docker_daemon_cert_path = endpoint.cert_dir.as_ref().map(PathBuf::from);
+    sys.docker_daemon_insecure_skip_tls_verify = endpoint.tls_verify == Some(false);
     sys
 }
 
@@ -266,8 +271,8 @@ pub fn build_registry_client(
         user_agent_prefix: global.user_agent_prefix.clone(),
         extra_accept: Vec::new(),
     };
-    let client = RegistryClient::new(&registry_reference.registry, config)
-        .map_err(map_registry_error)?;
+    let client =
+        RegistryClient::new(&registry_reference.registry, config).map_err(map_registry_error)?;
     Ok((client, registry_reference))
 }
 
@@ -275,7 +280,6 @@ pub struct OpenedSource {
     pub reference: ImageReference,
     pub source: Box<dyn ImageSource>,
     pub endpoint: EndpointOptions,
-    pub system_context: SystemContext,
 }
 
 pub fn open_source_endpoint(
@@ -312,14 +316,12 @@ pub fn open_source_endpoint(
         reference,
         source,
         endpoint,
-        system_context,
     })
 }
 
 pub struct OpenedDestination {
     pub reference: ImageReference,
     pub destination: Box<dyn ImageDestination>,
-    pub endpoint: EndpointOptions,
     pub system_context: SystemContext,
 }
 
@@ -351,9 +353,7 @@ pub fn open_destination_endpoint(
             )
         }
         ReferenceSpec::Unsupported { transport, .. } if *transport == Transport::Docker => {
-            return Err(CliError::new(format!(
-                "invalid destination name {spec}"
-            )));
+            return Err(CliError::new(format!("invalid destination name {spec}")));
         }
         _ => open_destination(&reference, &system_context)
             .map_err(|e| CliError::with_exit(e.to_string(), e.exit_code() as u8))?,
@@ -361,11 +361,6 @@ pub fn open_destination_endpoint(
     Ok(OpenedDestination {
         reference,
         destination,
-        endpoint,
         system_context,
     })
-}
-
-pub fn timeout_duration(global: &GlobalArgs) -> Option<Duration> {
-    global.command_timeout.map(|d| d.0)
 }

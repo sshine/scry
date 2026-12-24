@@ -15,9 +15,7 @@ fn split_digest(digest: &str) -> Result<(&str, &str), SigningError> {
         )));
     };
     if algo.is_empty() || hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(SigningError::Format(format!(
-            "invalid digest {digest:?}"
-        )));
+        return Err(SigningError::Format(format!("invalid digest {digest:?}")));
     }
     Ok((algo, hex))
 }
@@ -81,9 +79,8 @@ pub fn write_dir_signatures(
     for (index, sig) in signatures.iter().enumerate() {
         let path = dir_signature_path(dir, index, instance_digest)?;
         let blob = sig.to_blob()?;
-        std::fs::write(&path, blob).map_err(|e| {
-            SigningError::Io(format!("writing signature {}: {e}", path.display()))
-        })?;
+        std::fs::write(&path, blob)
+            .map_err(|e| SigningError::Io(format!("writing signature {}: {e}", path.display())))?;
     }
     Ok(())
 }
@@ -145,14 +142,12 @@ pub fn write_lookaside_file_signatures(
     for (index, sig) in signatures.iter().enumerate() {
         let path = lookaside_signature_path(base_dir, repo, manifest_digest, index)?;
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| {
-                SigningError::Io(format!("creating {}: {e}", parent.display()))
-            })?;
+            std::fs::create_dir_all(parent)
+                .map_err(|e| SigningError::Io(format!("creating {}: {e}", parent.display())))?;
         }
         let blob = sig.to_blob()?;
-        std::fs::write(&path, blob).map_err(|e| {
-            SigningError::Io(format!("writing signature {}: {e}", path.display()))
-        })?;
+        std::fs::write(&path, blob)
+            .map_err(|e| SigningError::Io(format!("writing signature {}: {e}", path.display())))?;
     }
     let mut index = signatures.len();
     loop {
@@ -217,9 +212,8 @@ pub async fn fetch_lookaside_http_signatures(
             .bytes()
             .await
             .map_err(|e| SigningError::Io(format!("reading signature {url}: {e}")))?;
-        let sig = ImageSignature::from_blob(&blob).map_err(|e| {
-            SigningError::Format(format!("parsing signature {url}: {e}"))
-        })?;
+        let sig = ImageSignature::from_blob(&blob)
+            .map_err(|e| SigningError::Format(format!("parsing signature {url}: {e}")))?;
         out.push(sig);
     }
     Ok(out)
@@ -228,10 +222,7 @@ pub async fn fetch_lookaside_http_signatures(
 /// Sigstore attachment tag for a manifest digest (cosign convention).
 pub fn sigstore_attachment_tag(manifest_digest: &str) -> Result<String, SigningError> {
     let _ = split_digest(manifest_digest)?;
-    Ok(format!(
-        "{}.sig",
-        manifest_digest.replacen(':', "-", 1)
-    ))
+    Ok(format!("{}.sig", manifest_digest.replacen(':', "-", 1)))
 }
 
 /// `registries.d` configuration for signature lookaside storage.
@@ -267,9 +258,7 @@ impl RegistryNamespace {
                 return Some(v);
             }
         }
-        self.lookaside
-            .as_deref()
-            .or(self.sigstore.as_deref())
+        self.lookaside.as_deref().or(self.sigstore.as_deref())
     }
 }
 
@@ -296,12 +285,10 @@ impl RegistriesConfig {
         };
         entries.sort();
         for path in entries {
-            let text = std::fs::read_to_string(&path).map_err(|e| {
-                SigningError::Io(format!("reading {}: {e}", path.display()))
-            })?;
-            let cfg: RegistriesConfig = serde_yaml::from_str(&text).map_err(|e| {
-                SigningError::Format(format!("parsing {}: {e}", path.display()))
-            })?;
+            let text = std::fs::read_to_string(&path)
+                .map_err(|e| SigningError::Io(format!("reading {}: {e}", path.display())))?;
+            let cfg: RegistriesConfig = serde_yaml::from_str(&text)
+                .map_err(|e| SigningError::Format(format!("parsing {}: {e}", path.display())))?;
             if let Some(def) = cfg.default_docker {
                 if merged.default_docker.is_some() {
                     return Err(SigningError::Format(
@@ -358,10 +345,10 @@ impl RegistriesConfig {
     }
 
     fn namespace_for(&self, reference: &DockerReference) -> Option<&RegistryNamespace> {
-        if let Ok(identity) = reference.policy_identity() {
-            if let Some(ns) = self.docker.get(&identity) {
-                return Some(ns);
-            }
+        if let Ok(identity) = reference.policy_identity()
+            && let Some(ns) = self.docker.get(&identity)
+        {
+            return Some(ns);
         }
         for name in reference.namespaces() {
             if let Some(ns) = self.docker.get(&name) {
@@ -402,6 +389,7 @@ impl RegistriesConfig {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
     use super::*;
 
     #[test]
@@ -417,7 +405,10 @@ mod tests {
         let path = lookaside_signature_path(Path::new("/base"), "org/repo", &digest, 0).unwrap();
         assert_eq!(
             path,
-            PathBuf::from(format!("/base/org/repo@sha256={}/signature-1", "b".repeat(64)))
+            PathBuf::from(format!(
+                "/base/org/repo@sha256={}/signature-1",
+                "b".repeat(64)
+            ))
         );
         assert_eq!(
             lookaside_signature_url("https://example.test/sigs", "org/repo", &digest, 1).unwrap(),

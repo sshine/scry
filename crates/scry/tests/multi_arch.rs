@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 mod common;
 use std::fs;
 
@@ -26,7 +28,8 @@ async fn copy_index_default_system_selects_host_platform() {
     let amd = FixtureImage::single("latest", b"multi-system-amd64", true);
     let arm = FixtureImage::single("arm", b"multi-system-arm64", true);
     let oci = tmp.path().join("index-layout");
-    amd.write_oci_index(&oci, Some(&arm), Some("multi")).unwrap();
+    amd.write_oci_index(&oci, Some(&arm), Some("multi"))
+        .unwrap();
     let out_dir = tmp.path().join("out");
     let out = run_async(&[
         "copy",
@@ -44,7 +47,10 @@ async fn copy_index_default_system_selects_host_platform() {
         )),
         "stdout: {text}"
     );
-    assert_eq!(fs::read(out_dir.join("manifest.json")).unwrap(), amd.manifest);
+    assert_eq!(
+        fs::read(out_dir.join("manifest.json")).unwrap(),
+        amd.manifest
+    );
     assert_eq!(
         fs::read(out_dir.join(amd.layers[0].0.trim_start_matches("sha256:"))).unwrap(),
         amd.layers[0].1
@@ -62,7 +68,10 @@ async fn copy_index_default_system_selects_host_platform() {
     ])
     .await;
     assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
-    assert_eq!(fs::read(out_arm.join("manifest.json")).unwrap(), arm.manifest);
+    assert_eq!(
+        fs::read(out_arm.join("manifest.json")).unwrap(),
+        arm.manifest
+    );
 
     // No matching platform is an error.
     let out = run_async(&[
@@ -75,7 +84,11 @@ async fn copy_index_default_system_selects_host_platform() {
     ])
     .await;
     assert_eq!(code(&out), 1);
-    assert!(stderr(&out).contains("no image found in manifest list"), "stderr: {}", stderr(&out));
+    assert!(
+        stderr(&out).contains("no image found in manifest list"),
+        "stderr: {}",
+        stderr(&out)
+    );
 }
 
 #[tokio::test]
@@ -84,7 +97,8 @@ async fn copy_index_multi_arch_all_writes_index_and_instances() {
     let amd = FixtureImage::single("latest", b"multi-all-amd", true);
     let arm = FixtureImage::single("arm", b"multi-all-arm", true);
     let oci = tmp.path().join("index-layout");
-    amd.write_oci_index(&oci, Some(&arm), Some("multi")).unwrap();
+    amd.write_oci_index(&oci, Some(&arm), Some("multi"))
+        .unwrap();
     let (index_bytes, index_digest) = amd.index(Some(&arm));
     let out_dir = tmp.path().join("out-oci");
     let out_spec = format!("oci:{}:all", out_dir.display());
@@ -99,9 +113,18 @@ async fn copy_index_multi_arch_all_writes_index_and_instances() {
     .await;
     assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
     let text = stdout(&out);
-    assert!(text.contains("Writing manifest list to image destination"), "stdout: {text}");
-    assert!(text.contains(&format!("Copying image {}", amd.manifest_digest)), "stdout: {text}");
-    assert!(text.contains(&format!("Copying image {}", arm.manifest_digest)), "stdout: {text}");
+    assert!(
+        text.contains("Writing manifest list to image destination"),
+        "stdout: {text}"
+    );
+    assert!(
+        text.contains(&format!("Copying image {}", amd.manifest_digest)),
+        "stdout: {text}"
+    );
+    assert!(
+        text.contains(&format!("Copying image {}", arm.manifest_digest)),
+        "stdout: {text}"
+    );
 
     let root = oci_root_index(&out_dir);
     let desc = &root["manifests"][0];
@@ -128,7 +151,8 @@ async fn copy_index_only_does_not_copy_instances() {
     let amd = FixtureImage::single("latest", b"multi-indexonly-amd", true);
     let arm = FixtureImage::single("arm", b"multi-indexonly-arm", true);
     let oci = tmp.path().join("index-layout");
-    amd.write_oci_index(&oci, Some(&arm), Some("multi")).unwrap();
+    amd.write_oci_index(&oci, Some(&arm), Some("multi"))
+        .unwrap();
     let (index_bytes, index_digest) = amd.index(Some(&arm));
     let out_dir = tmp.path().join("out-index");
     let out_spec = format!("oci:{}:idx", out_dir.display());
@@ -143,8 +167,14 @@ async fn copy_index_only_does_not_copy_instances() {
     .await;
     assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
     let text = stdout(&out);
-    assert!(!text.contains("Copying blob"), "index-only should not copy blobs: {text}");
-    assert!(text.contains("Writing manifest list to image destination"), "stdout: {text}");
+    assert!(
+        !text.contains("Copying blob"),
+        "index-only should not copy blobs: {text}"
+    );
+    assert!(
+        text.contains("Writing manifest list to image destination"),
+        "stdout: {text}"
+    );
 
     let root = oci_root_index(&out_dir);
     assert_eq!(root["manifests"][0]["digest"], index_digest);
@@ -162,7 +192,8 @@ async fn copy_platform_filter_keeps_or_strips_other_platforms() {
     let amd = FixtureImage::single("latest", b"multi-platform-amd", true);
     let arm = FixtureImage::single("arm", b"multi-platform-arm", true);
     let oci = tmp.path().join("index-layout");
-    amd.write_oci_index(&oci, Some(&arm), Some("multi")).unwrap();
+    amd.write_oci_index(&oci, Some(&arm), Some("multi"))
+        .unwrap();
     let (index_bytes, index_digest) = amd.index(Some(&arm));
 
     // Filter linux/amd64 without --strip-removed-platforms: keep the index
@@ -213,7 +244,10 @@ async fn copy_platform_filter_keeps_or_strips_other_platforms() {
         "amd64"
     );
     let stripped_digest = scry_test_support::fixtures::sha256_digest(&raw.stdout);
-    assert_eq!(oci_root_index(&strip_dir)["manifests"][0]["digest"], stripped_digest);
+    assert_eq!(
+        oci_root_index(&strip_dir)["manifests"][0]["digest"],
+        stripped_digest
+    );
     assert_eq!(blob_bytes(&strip_dir, &stripped_digest), raw.stdout);
     assert!(blob_exists(&strip_dir, &amd.manifest_digest));
     assert!(!blob_exists(&strip_dir, &arm.manifest_digest));
@@ -225,7 +259,8 @@ async fn copy_all_flag_and_multi_arch_validation() {
     let amd = FixtureImage::single("latest", b"multi-all-flag-amd", true);
     let arm = FixtureImage::single("arm", b"multi-all-flag-arm", true);
     let oci = tmp.path().join("index-layout");
-    amd.write_oci_index(&oci, Some(&arm), Some("multi")).unwrap();
+    amd.write_oci_index(&oci, Some(&arm), Some("multi"))
+        .unwrap();
 
     let out_all = tmp.path().join("out-all");
     let out = run_async(&[
@@ -237,7 +272,13 @@ async fn copy_all_flag_and_multi_arch_validation() {
     ])
     .await;
     assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
-    assert_eq!(oci_root_index(&out_all)["manifests"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        oci_root_index(&out_all)["manifests"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 
     let out = run_async(&[
         "copy",
@@ -293,13 +334,7 @@ async fn registry_manifest_list_inspect_and_copy_selection() {
     assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
     assert_eq!(out.stdout, index_bytes);
 
-    let out = run_async(&[
-        "inspect",
-        "--insecure-policy",
-        "--tls-verify=false",
-        &url,
-    ])
-    .await;
+    let out = run_async(&["inspect", "--insecure-policy", "--tls-verify=false", &url]).await;
     assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
     let v = json_stdout(&out);
     assert_eq!(v["Digest"], index_digest);
@@ -330,7 +365,10 @@ async fn registry_manifest_list_inspect_and_copy_selection() {
     ])
     .await;
     assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
-    assert_eq!(fs::read(out_dir.join("manifest.json")).unwrap(), amd.manifest);
+    assert_eq!(
+        fs::read(out_dir.join("manifest.json")).unwrap(),
+        amd.manifest
+    );
 
     let all_dir = tmp.path().join("oci-all");
     let out = run_async(&[

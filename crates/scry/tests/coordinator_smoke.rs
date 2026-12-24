@@ -118,7 +118,10 @@ async fn login_get_login_logout_basic() {
         "login failed: {}",
         String::from_utf8_lossy(&login.stderr)
     );
-    assert_eq!(String::from_utf8_lossy(&login.stdout).trim(), "Login Succeeded!");
+    assert_eq!(
+        String::from_utf8_lossy(&login.stdout).trim(),
+        "Login Succeeded!"
+    );
     let auth_json: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&authfile).expect("auth file")).expect("json");
     assert!(auth_json["auths"].get(&reg.addr).is_some());

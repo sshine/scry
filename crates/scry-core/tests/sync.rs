@@ -8,7 +8,9 @@ use scry_core::digest::Digest;
 use scry_core::manifest::{
     OCI_CONFIG_MEDIA_TYPE, OCI_LAYER_TAR_MEDIA_TYPE, OCI_MANIFEST_MEDIA_TYPE,
 };
-use scry_core::sync::{SyncOptions, sync_images, sync_images_collect};
+use scry_core::signing::ImageSignature;
+use scry_core::signing::gpg::{KeyRing, generate_gpg_keypair, sign_manifest_with_keyring};
+use scry_core::sync::{SyncEndpointOptions, SyncOptions, sync_images, sync_images_collect};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -168,7 +170,11 @@ fn write_dir_image(dir: &Path) {
 }
 
 fn base_options() -> SyncOptions {
-    SyncOptions::default()
+    SyncOptions {
+        // Keep non-policy tests independent of the host's policy.json.
+        insecure_policy: true,
+        ..SyncOptions::default()
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -183,19 +189,35 @@ async fn validates_transports_and_endpoint_options() {
     options.source = dir.path().display().to_string();
     options.destination = dir.path().join("dest").display().to_string();
     let error = sync_images(&options).await.unwrap_err();
-    assert!(error.to_string().contains("a source transport must be specified"));
+    assert!(
+        error
+            .to_string()
+            .contains("a source transport must be specified")
+    );
 
     options.src_transport = "bogus".to_string();
     let error = sync_images(&options).await.unwrap_err();
-    assert!(error.to_string().contains("is not a valid source transport"));
+    assert!(
+        error
+            .to_string()
+            .contains("is not a valid source transport")
+    );
 
     options.src_transport = "docker".to_string();
     let error = sync_images(&options).await.unwrap_err();
-    assert!(error.to_string().contains("a destination transport must be specified"));
+    assert!(
+        error
+            .to_string()
+            .contains("a destination transport must be specified")
+    );
 
     options.dest_transport = "bogus".to_string();
     let error = sync_images(&options).await.unwrap_err();
-    assert!(error.to_string().contains("is not a valid destination transport"));
+    assert!(
+        error
+            .to_string()
+            .contains("is not a valid destination transport")
+    );
 
     options.src_transport = "dir".to_string();
     options.dest_transport = "dir".to_string();
@@ -281,9 +303,7 @@ async fn dir_source_dry_run_paths_scoped_and_append_suffix() {
     assert_eq!(result.images_number, 2);
     assert!(
         result.messages.iter().any(|message| {
-            message.contains(
-                "to=docker://registry.example.com/out/quay.io/libpod/foo:1-mirror",
-            )
+            message.contains("to=docker://registry.example.com/out/quay.io/libpod/foo:1-mirror")
         }),
         "messages: {:#?}",
         result.messages
@@ -384,9 +404,10 @@ async fn yaml_source_supports_images_regex_and_semver() {
     );
     // The digest reference keeps its @sha256 form in the destination path.
     assert!(
-        result.messages.iter().any(|message| {
-            message.contains("to=docker://mirror.example.com/repo/img@sha256:")
-        }),
+        result
+            .messages
+            .iter()
+            .any(|message| { message.contains("to=docker://mirror.example.com/repo/img@sha256:") }),
         "messages: {:#?}",
         result.messages
     );
@@ -397,9 +418,21 @@ async fn yaml_source_supports_images_regex_and_semver() {
         .iter()
         .map(|request| request.path.clone())
         .collect();
-    assert!(requested_paths.iter().any(|path| path == "/v2/org/regex/tags/list"));
-    assert!(requested_paths.iter().any(|path| path == "/v2/org/semver/tags/list"));
-    assert!(!requested_paths.iter().any(|path| path == "/v2/org/img/tags/list"));
+    assert!(
+        requested_paths
+            .iter()
+            .any(|path| path == "/v2/org/regex/tags/list")
+    );
+    assert!(
+        requested_paths
+            .iter()
+            .any(|path| path == "/v2/org/semver/tags/list")
+    );
+    assert!(
+        !requested_paths
+            .iter()
+            .any(|path| path == "/v2/org/img/tags/list")
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -467,9 +500,7 @@ async fn docker_source_to_dir_copies_image_and_writes_digestfile() {
     let yaml_path = dir.path().join("sync.yaml");
     std::fs::write(
         &yaml_path,
-        format!(
-            "{host}:\n  tls-verify: false\n  images:\n    org/img:\n      - good\n"
-        ),
+        format!("{host}:\n  tls-verify: false\n  images:\n    org/img:\n      - good\n"),
     )
     .unwrap();
     let destination = dir.path().join("out");
@@ -500,10 +531,7 @@ async fn docker_source_to_dir_copies_image_and_writes_digestfile() {
     assert!(image_dir.join("version").is_file());
     assert!(image_dir.join(&config_digest[7..]).is_file());
     assert!(image_dir.join(&layer_digest[7..]).is_file());
-    assert_eq!(
-        dest_display,
-        &format!("dir:{}", image_dir.display())
-    );
+    assert_eq!(dest_display, &format!("dir:{}", image_dir.display()));
 
     let digest_contents = std::fs::read_to_string(&digestfile).unwrap();
     assert_eq!(
@@ -597,4 +625,248 @@ async fn keep_going_collects_copy_errors() {
         "unexpected error: {error}"
     );
     assert!(error.to_string().contains("bad"));
+}
+
+// ---------------------------------------------------------------------------
+// Trust policy enforcement
+// ---------------------------------------------------------------------------
+
+fn write_policy(path: &Path, value: serde_json::Value) {
+    std::fs::write(path, serde_json::to_vec(&value).unwrap()).unwrap();
+}
+
+fn write_full_dir_image(dir: &Path) -> Vec<u8> {
+    let (_manifest_digest, manifest, config_digest, config, layer_digest, layer) = fake_image();
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join("manifest.json"), &manifest).unwrap();
+    std::fs::write(dir.join(&config_digest[7..]), &config).unwrap();
+    std::fs::write(dir.join(&layer_digest[7..]), &layer).unwrap();
+    std::fs::write(dir.join("version"), "Directory Transport Version: 1.1\n").unwrap();
+    manifest
+}
+
+#[tokio::test]
+async fn policy_reject_fails_unsigned_dir_and_dry_run() {
+    let temp = tempfile::tempdir().unwrap();
+    let source_root = temp.path().join("images");
+    write_dir_image(&source_root.join("app:latest"));
+    let policy_path = temp.path().join("policy.json");
+    write_policy(
+        &policy_path,
+        serde_json::json!({"default": [{"type": "reject"}]}),
+    );
+
+    let mut options = SyncOptions {
+        src_transport: "dir".to_string(),
+        dest_transport: "docker".to_string(),
+        source: source_root.display().to_string(),
+        destination: "mirror.example.com/repo".to_string(),
+        policy_path: Some(policy_path.clone()),
+        insecure_policy: false,
+        ..SyncOptions::default()
+    };
+
+    let error = sync_images(&options).await.unwrap_err();
+    assert!(
+        error.to_string().contains("Source image rejected")
+            && error.to_string().contains("is rejected by policy"),
+        "unexpected error: {error}"
+    );
+
+    // Policy is also enforced for dry-run plans.
+    options.dry_run = true;
+    let error = sync_images(&options).await.unwrap_err();
+    assert!(
+        error.to_string().contains("Source image rejected")
+            && error.to_string().contains("is rejected by policy"),
+        "unexpected dry-run error: {error}"
+    );
+
+    // --insecure-policy bypasses the configured policy file.
+    options.insecure_policy = true;
+    let result = sync_images(&options).await.unwrap();
+    assert_eq!(result.images_number, 1);
+    assert!(result.errors.is_empty());
+    assert!(
+        result
+            .messages
+            .iter()
+            .any(|message| message.contains("Would have copied image ref 1/1"))
+    );
+}
+
+#[tokio::test]
+async fn policy_missing_path_and_require_signed() {
+    let temp = tempfile::tempdir().unwrap();
+    let source_root = temp.path().join("images");
+    write_dir_image(&source_root.join("app:latest"));
+
+    let mut options = SyncOptions {
+        src_transport: "dir".to_string(),
+        dest_transport: "docker".to_string(),
+        source: source_root.display().to_string(),
+        destination: "mirror.example.com/repo".to_string(),
+        policy_path: Some(temp.path().join("missing-policy.json")),
+        ..SyncOptions::default()
+    };
+    let error = sync_images(&options).await.unwrap_err();
+    assert!(
+        error.to_string().contains("loading trust policy:"),
+        "unexpected error: {error}"
+    );
+
+    let permissive = temp.path().join("permissive.json");
+    write_policy(
+        &permissive,
+        serde_json::json!({"default": [{"type": "insecureAcceptAnything"}]}),
+    );
+    options.policy_path = Some(permissive);
+    options.require_signed = true;
+    options.dry_run = true;
+    let error = sync_images(&options).await.unwrap_err();
+    assert!(
+        error.to_string().contains("Source image rejected")
+            && error
+                .to_string()
+                .contains("No signature verification policy found"),
+        "unexpected error: {error}"
+    );
+}
+
+#[tokio::test]
+async fn policy_signed_dir_source_succeeds_and_copies() {
+    let temp = tempfile::tempdir().unwrap();
+    let source_root = temp.path().join("images");
+    let image_dir = source_root.join("app:latest");
+    let manifest = write_full_dir_image(&image_dir);
+
+    let (secret, public) = generate_gpg_keypair("Sync Signer <sync@example.com>", None).unwrap();
+    let mut ring = KeyRing::from_bytes(&secret).unwrap();
+    ring.merge(KeyRing::from_bytes(&public).unwrap());
+    let signature = sign_manifest_with_keyring(
+        &ring,
+        &manifest,
+        "testing/sync:latest",
+        "Sync Signer <sync@example.com>",
+        None,
+    )
+    .unwrap();
+    std::fs::write(
+        image_dir.join("signature-1"),
+        ImageSignature::SimpleSigning(signature).to_blob().unwrap(),
+    )
+    .unwrap();
+
+    let public_path = temp.path().join("pub.gpg");
+    std::fs::write(&public_path, &public).unwrap();
+    let canonical_dir = std::fs::canonicalize(&image_dir).unwrap();
+    let policy_path = temp.path().join("policy.json");
+    write_policy(
+        &policy_path,
+        serde_json::json!({
+            "default": [{"type": "reject"}],
+            "transports": {
+                "dir": {
+                    canonical_dir.to_string_lossy().to_string(): [{
+                        "type": "signedBy",
+                        "keyType": "GPGKeys",
+                        "keyPath": public_path.to_string_lossy().to_string(),
+                        "signedIdentity": {
+                            "type": "exactReference",
+                            "dockerReference": "testing/sync:latest"
+                        }
+                    }]
+                }
+            }
+        }),
+    );
+
+    let (host, requests) = spawn_server(|request| {
+        let path = request.path.split('?').next().unwrap_or(&request.path);
+        match (request.method.as_str(), path) {
+            ("GET", "/v2/") => TestResponse::new(200, b"{}".to_vec()),
+            ("HEAD", path) if path.starts_with("/v2/repo/app/blobs/") => {
+                TestResponse::new(404, Vec::new())
+            }
+            ("POST", "/v2/repo/app/blobs/uploads/") => TestResponse::new(202, Vec::new())
+                .header("Location", "/v2/repo/app/blobs/uploads/uuid-1"),
+            ("PATCH", "/v2/repo/app/blobs/uploads/uuid-1") => TestResponse::new(202, Vec::new())
+                .header("Location", "/v2/repo/app/blobs/uploads/uuid-1"),
+            ("PUT", "/v2/repo/app/blobs/uploads/uuid-1") => TestResponse::new(201, Vec::new()),
+            ("PUT", "/v2/repo/app/manifests/latest") => TestResponse::new(201, Vec::new()),
+            _ => TestResponse::new(404, b"{}".to_vec()),
+        }
+    })
+    .await;
+
+    let options = SyncOptions {
+        src_transport: "dir".to_string(),
+        dest_transport: "docker".to_string(),
+        source: source_root.display().to_string(),
+        destination: format!("{host}/repo"),
+        policy_path: Some(policy_path),
+        insecure_policy: false,
+        dest: SyncEndpointOptions {
+            tls_verify: Some(false),
+            ..SyncEndpointOptions::default()
+        },
+        // Do not write lookaside signatures to the host store during this test;
+        // policy verification reads the source signatures independently.
+        remove_signatures: true,
+        ..SyncOptions::default()
+    };
+
+    let result = sync_images(&options).await.unwrap();
+    assert_eq!(result.images_number, 1);
+    assert_eq!(result.sources_number, 1);
+    assert_eq!(result.digests.len(), 1);
+    assert!(result.errors.is_empty());
+    let requests = requests.lock().unwrap().clone();
+    assert!(requests.iter().any(|request| {
+        request.method == "PUT" && request.path == "/v2/repo/app/manifests/latest"
+    }));
+}
+
+#[tokio::test]
+async fn keep_going_collects_policy_errors() {
+    let temp = tempfile::tempdir().unwrap();
+    let source_root = temp.path().join("images");
+    write_dir_image(&source_root.join("a:latest"));
+    write_dir_image(&source_root.join("b:latest"));
+    let policy_path = temp.path().join("policy.json");
+    write_policy(
+        &policy_path,
+        serde_json::json!({"default": [{"type": "reject"}]}),
+    );
+
+    let options = SyncOptions {
+        src_transport: "dir".to_string(),
+        dest_transport: "docker".to_string(),
+        source: source_root.display().to_string(),
+        destination: "mirror.example.com/repo".to_string(),
+        policy_path: Some(policy_path),
+        insecure_policy: false,
+        keep_going: true,
+        ..SyncOptions::default()
+    };
+
+    let collect = sync_images_collect(&options).await.unwrap();
+    assert_eq!(collect.images_number, 0);
+    assert_eq!(collect.sources_number, 1);
+    assert_eq!(collect.errors.len(), 2, "errors: {:#?}", collect.errors);
+    assert!(
+        collect
+            .errors
+            .iter()
+            .all(|error| error.contains("Source image rejected"))
+    );
+    assert!(collect.digests.is_empty());
+
+    let error = sync_images(&options).await.unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("sync failed due to previous reported error(s) for one or more images"),
+        "unexpected error: {error}"
+    );
 }

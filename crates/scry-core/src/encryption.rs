@@ -21,8 +21,8 @@ use pgp::types::{KeyDetails, Password};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::signing::gpg::KeyRing;
 use crate::signing::compute_digest;
+use crate::signing::gpg::KeyRing;
 
 pub const ANNOTATION_KEYS_JWE: &str = "org.opencontainers.image.enc.keys.jwe";
 pub const ANNOTATION_KEYS_PGP: &str = "org.opencontainers.image.enc.keys.pgp";
@@ -31,10 +31,8 @@ pub const ANNOTATION_PUBOPTS: &str = "org.opencontainers.image.enc.pubopts";
 pub const ENCRYPTION_ANNOTATION_PREFIX: &str = "org.opencontainers.image.enc.";
 
 pub const MEDIA_TYPE_LAYER_ENC: &str = "application/vnd.oci.image.layer.v1.tar+encrypted";
-pub const MEDIA_TYPE_LAYER_GZIP_ENC: &str =
-    "application/vnd.oci.image.layer.v1.tar+gzip+encrypted";
-pub const MEDIA_TYPE_LAYER_ZSTD_ENC: &str =
-    "application/vnd.oci.image.layer.v1.tar+zstd+encrypted";
+pub const MEDIA_TYPE_LAYER_GZIP_ENC: &str = "application/vnd.oci.image.layer.v1.tar+gzip+encrypted";
+pub const MEDIA_TYPE_LAYER_ZSTD_ENC: &str = "application/vnd.oci.image.layer.v1.tar+zstd+encrypted";
 
 pub const AES256CTR_HMAC: &str = "AES_256_CTR_HMAC_SHA256";
 
@@ -92,7 +90,6 @@ mod b64_fields {
             .decode(s.as_bytes())
             .map_err(serde::de::Error::custom)
     }
-
 }
 
 mod b64_map {
@@ -243,9 +240,8 @@ impl EncryptConfig {
                     config.pgp_recipients.push(value.to_string());
                 }
                 "jwe" => {
-                    let data = std::fs::read(value).map_err(|e| {
-                        EncryptionError::Io(format!("Unable to read file: {e}"))
-                    })?;
+                    let data = std::fs::read(value)
+                        .map_err(|e| EncryptionError::Io(format!("Unable to read file: {e}")))?;
                     if parse_public_pkey(&data).is_err() {
                         return Err(EncryptionError::InvalidConfig(
                             "File provided is not a public key".into(),
@@ -254,9 +250,8 @@ impl EncryptConfig {
                     config.jwe_public_keys.push(data);
                 }
                 "pkcs7" => {
-                    let data = std::fs::read(value).map_err(|e| {
-                        EncryptionError::Io(format!("Unable to read file: {e}"))
-                    })?;
+                    let data = std::fs::read(value)
+                        .map_err(|e| EncryptionError::Io(format!("Unable to read file: {e}")))?;
                     if parse_certificate(&data).is_err() {
                         return Err(EncryptionError::InvalidConfig(
                             "File provided is not an x509 cert".into(),
@@ -277,8 +272,7 @@ impl EncryptConfig {
             }
         }
         if !config.pgp_recipients.is_empty() {
-            config.pgp_keyring =
-                gpg_keyring.or_else(|| KeyRing::from_gnupg_home().ok());
+            config.pgp_keyring = gpg_keyring.or_else(|| KeyRing::from_gnupg_home().ok());
         }
         Ok(config)
     }
@@ -307,10 +301,7 @@ impl DecryptConfig {
         }
     }
 
-    pub fn add_pkcs7_certificate_pem(
-        &mut self,
-        data: Vec<u8>,
-    ) -> Result<(), EncryptionError> {
+    pub fn add_pkcs7_certificate_pem(&mut self, data: Vec<u8>) -> Result<(), EncryptionError> {
         parse_certificate(&data)?;
         self.x509s.push(data);
         Ok(())
@@ -378,10 +369,10 @@ impl DecryptConfig {
                 config.x509s.push(data.clone());
             }
 
-            if let Ok(ring) = KeyRing::from_bytes(&data) {
-                if !ring.secret_keys().is_empty() {
-                    config.gpg_private_keys.push((data.clone(), password));
-                }
+            if let Ok(ring) = KeyRing::from_bytes(&data)
+                && !ring.secret_keys().is_empty()
+            {
+                config.gpg_private_keys.push((data.clone(), password));
             }
             // Like ocicrypt, unrecognized files are ignored.
         }
@@ -435,14 +426,9 @@ fn pem_looks_encrypted(data: &[u8]) -> bool {
         || text.contains("DEK-Info:")
 }
 
-fn load_private_key_pkey(
-    data: &[u8],
-    password: Option<&[u8]>,
-) -> PrivateKeyLoad {
+fn load_private_key_pkey(data: &[u8], password: Option<&[u8]>) -> PrivateKeyLoad {
     if data.windows(10).any(|w| w == b"-----BEGIN") {
-        let has_private_marker = data
-            .windows(15)
-            .any(|w| w == b"PRIVATE KEY-----")
+        let has_private_marker = data.windows(15).any(|w| w == b"PRIVATE KEY-----")
             || data.windows(12).any(|w| w == b"PRIVATE KEY-");
         if !has_private_marker {
             return PrivateKeyLoad::NotPrivateKey;
@@ -467,8 +453,7 @@ fn load_private_key_pkey(
                 // Some encrypted keys lack the usual markers; try passphrase
                 // if one was supplied.
                 match password {
-                    Some(password) => match PKey::private_key_from_pem_passphrase(data, password)
-                    {
+                    Some(password) => match PKey::private_key_from_pem_passphrase(data, password) {
                         Ok(key) => PrivateKeyLoad::Ok(key),
                         Err(_) => PrivateKeyLoad::WrongPassword,
                     },
@@ -483,10 +468,10 @@ fn load_private_key_pkey(
         if let Ok(key) = PKey::private_key_from_pkcs8(data) {
             return PrivateKeyLoad::Ok(key);
         }
-        if let Some(password) = password {
-            if let Ok(key) = PKey::private_key_from_pkcs8_passphrase(data, password) {
-                return PrivateKeyLoad::Ok(key);
-            }
+        if let Some(password) = password
+            && let Ok(key) = PKey::private_key_from_pkcs8_passphrase(data, password)
+        {
+            return PrivateKeyLoad::Ok(key);
         }
         PrivateKeyLoad::NotPrivateKey
     }
@@ -501,7 +486,9 @@ fn parse_public_pkey(data: &[u8]) -> Result<PKey<Public>, EncryptionError> {
 fn parse_certificate(data: &[u8]) -> Result<X509, EncryptionError> {
     X509::from_pem(data)
         .or_else(|_| X509::from_der(data))
-        .map_err(|e| EncryptionError::InvalidConfig(format!("Could not parse x509 certificate: {e}")))
+        .map_err(|e| {
+            EncryptionError::InvalidConfig(format!("Could not parse x509 certificate: {e}"))
+        })
 }
 
 fn pkey_is_rsa(pkey: &PKey<Private>) -> bool {
@@ -561,10 +548,10 @@ pub fn encrypt_layer(
         hmac,
         cipher_options: BTreeMap::new(),
     };
-    let private_json = serde_json::to_vec(&private_opts)
-        .map_err(|e| EncryptionError::Format(e.to_string()))?;
-    let public_json = serde_json::to_vec(&public_opts)
-        .map_err(|e| EncryptionError::Format(e.to_string()))?;
+    let private_json =
+        serde_json::to_vec(&private_opts).map_err(|e| EncryptionError::Format(e.to_string()))?;
+    let public_json =
+        serde_json::to_vec(&public_opts).map_err(|e| EncryptionError::Format(e.to_string()))?;
 
     let mut annotations = BTreeMap::new();
     let mut keys_wrapped = false;
@@ -617,33 +604,31 @@ pub fn decrypt_layer(
     let mut errors: Vec<String> = Vec::new();
     let mut private_opts_data: Option<Vec<u8>> = None;
 
-    if let Some(annotation) = annotations.get(ANNOTATION_KEYS_JWE) {
-        if !config.privkeys.is_empty() {
-            match jwe_unwrap_keys(annotation, &config.privkeys) {
-                Ok(data) => private_opts_data = Some(data),
-                Err(err) => errors.push(err.to_string()),
-            }
+    if let Some(annotation) = annotations.get(ANNOTATION_KEYS_JWE)
+        && !config.privkeys.is_empty()
+    {
+        match jwe_unwrap_keys(annotation, &config.privkeys) {
+            Ok(data) => private_opts_data = Some(data),
+            Err(err) => errors.push(err.to_string()),
         }
     }
-    if private_opts_data.is_none() {
-        if let Some(annotation) = annotations.get(ANNOTATION_KEYS_PKCS7) {
-            if !config.privkeys.is_empty() {
-                let certs: Vec<Vec<u8>> = config.x509s.clone();
-                match pkcs7_unwrap_keys(annotation, &config.privkeys, &certs) {
-                    Ok(data) => private_opts_data = Some(data),
-                    Err(err) => errors.push(err.to_string()),
-                }
-            }
+    if private_opts_data.is_none()
+        && let Some(annotation) = annotations.get(ANNOTATION_KEYS_PKCS7)
+        && !config.privkeys.is_empty()
+    {
+        let certs: Vec<Vec<u8>> = config.x509s.clone();
+        match pkcs7_unwrap_keys(annotation, &config.privkeys, &certs) {
+            Ok(data) => private_opts_data = Some(data),
+            Err(err) => errors.push(err.to_string()),
         }
     }
-    if private_opts_data.is_none() {
-        if let Some(annotation) = annotations.get(ANNOTATION_KEYS_PGP) {
-            if !config.gpg_private_keys.is_empty() {
-                match pgp_unwrap_keys(annotation, &config.gpg_private_keys) {
-                    Ok(data) => private_opts_data = Some(data),
-                    Err(err) => errors.push(err.to_string()),
-                }
-            }
+    if private_opts_data.is_none()
+        && let Some(annotation) = annotations.get(ANNOTATION_KEYS_PGP)
+        && !config.gpg_private_keys.is_empty()
+    {
+        match pgp_unwrap_keys(annotation, &config.gpg_private_keys) {
+            Ok(data) => private_opts_data = Some(data),
+            Err(err) => errors.push(err.to_string()),
         }
     }
 
@@ -665,9 +650,10 @@ pub fn decrypt_layer(
         }
     };
 
-    let private_opts: PrivateLayerBlockCipherOptions =
-        serde_json::from_slice(&private_opts_data)
-            .map_err(|e| EncryptionError::Format(format!("could not JSON unmarshal privOptsData: {e}")))?;
+    let private_opts: PrivateLayerBlockCipherOptions = serde_json::from_slice(&private_opts_data)
+        .map_err(|e| {
+        EncryptionError::Format(format!("could not JSON unmarshal privOptsData: {e}"))
+    })?;
     let public_opts: PublicLayerBlockCipherOptions = match annotations.get(ANNOTATION_PUBOPTS) {
         Some(b64) => {
             let bytes = base64::engine::general_purpose::STANDARD
@@ -773,10 +759,8 @@ fn jwe_wrap_keys(plaintext: &[u8], pubkeys: &[Vec<u8>]) -> Result<String, Encryp
             encrypters[0].as_ref(),
         )?)
     } else {
-        let recipients: Vec<(Option<&josekit::jwe::JweHeader>, &dyn JweEncrypter)> = encrypters
-            .iter()
-            .map(|e| (None, e.as_ref()))
-            .collect();
+        let recipients: Vec<(Option<&josekit::jwe::JweHeader>, &dyn JweEncrypter)> =
+            encrypters.iter().map(|e| (None, e.as_ref())).collect();
         Ok(context.serialize_general_json(plaintext, Some(&header), &recipients, None)?)
     }
 }
@@ -849,7 +833,9 @@ fn jwe_unwrap_keys(
         }
     }
     Err(last_err.unwrap_or_else(|| {
-        EncryptionError::DecryptionFailed("JWE: No suitable private key found for decryption".into())
+        EncryptionError::DecryptionFailed(
+            "JWE: No suitable private key found for decryption".into(),
+        )
     }))
 }
 
@@ -902,9 +888,10 @@ fn split_wrapped_annotations(b64_annotation: &str) -> Result<Vec<(String, ())>, 
 // ---------------------------------------------------------------------------
 
 fn pgp_wrap_keys(config: &EncryptConfig, plaintext: &[u8]) -> Result<Vec<u8>, EncryptionError> {
-    let keyring = config.pgp_keyring.as_ref().ok_or_else(|| {
-        EncryptionError::InvalidConfig("GPG: Missing public keyring file".into())
-    })?;
+    let keyring = config
+        .pgp_keyring
+        .as_ref()
+        .ok_or_else(|| EncryptionError::InvalidConfig("GPG: Missing public keyring file".into()))?;
     let mut selected: Vec<pgp::composed::SignedPublicKey> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
     for recipient in &config.pgp_recipients {
@@ -914,9 +901,9 @@ fn pgp_wrap_keys(config: &EncryptConfig, plaintext: &[u8]) -> Result<Vec<u8>, En
         } else {
             for key in keys {
                 let fp = hex::encode_upper(key.fingerprint().as_bytes());
-                let already = selected.iter().any(|k| {
-                    hex::encode_upper(k.fingerprint().as_bytes()) == fp
-                });
+                let already = selected
+                    .iter()
+                    .any(|k| hex::encode_upper(k.fingerprint().as_bytes()) == fp);
                 if !already {
                     selected.push(key);
                 }
@@ -1000,9 +987,7 @@ fn pgp_unwrap_keys(
         }
     }
     Err(last_err.unwrap_or_else(|| {
-        EncryptionError::DecryptionFailed(
-            "PGP: No suitable key found to unwrap key".into(),
-        )
+        EncryptionError::DecryptionFailed("PGP: No suitable key found to unwrap key".into())
     }))
 }
 
@@ -1147,10 +1132,7 @@ fn oid_matches(tag: u8, value: &[u8], oid: &[u32]) -> bool {
     tag == 0x06 && value == der_oid_value(oid).as_slice()
 }
 
-fn pkcs7_wrap_keys(
-    plaintext: &[u8],
-    certificates: &[Vec<u8>],
-) -> Result<Vec<u8>, EncryptionError> {
+fn pkcs7_wrap_keys(plaintext: &[u8], certificates: &[Vec<u8>]) -> Result<Vec<u8>, EncryptionError> {
     let mut content_key = vec![0u8; 16];
     openssl::rand::rand_bytes(&mut content_key)?;
     let mut nonce = vec![0u8; 12];
@@ -1210,15 +1192,8 @@ fn pkcs7_wrap_keys(
     if recipients.is_empty() {
         return Ok(Vec::new());
     }
-    let enveloped = der_seq(vec![
-        der_integer_unsigned(&[0]),
-        der_set(recipients),
-        eci,
-    ]);
-    let outer = der_seq(vec![
-        der_oid(OID_ENVELOPED_DATA),
-        der_tlv(0xA0, &enveloped),
-    ]);
+    let enveloped = der_seq(vec![der_integer_unsigned(&[0]), der_set(recipients), eci]);
+    let outer = der_seq(vec![der_oid(OID_ENVELOPED_DATA), der_tlv(0xA0, &enveloped)]);
     // Avoid unused constant warning for OAEP; supported during decrypt only.
     let _ = OID_RSAES_OAEP;
     Ok(outer)
@@ -1252,15 +1227,11 @@ fn pkcs7_unwrap_one(
 ) -> Result<Vec<u8>, EncryptionError> {
     let (tag, content, rest) = parse_tlv(der)?;
     if tag != 0x30 || !rest.is_empty() {
-        return Err(EncryptionError::Format(
-            "PKCS7: invalid ContentInfo".into(),
-        ));
+        return Err(EncryptionError::Format("PKCS7: invalid ContentInfo".into()));
     }
     let outer = parse_children(content)?;
     if outer.len() < 2 || !oid_matches(outer[0].0, outer[0].1, OID_ENVELOPED_DATA) {
-        return Err(EncryptionError::Format(
-            "PKCS7: not envelopedData".into(),
-        ));
+        return Err(EncryptionError::Format("PKCS7: not envelopedData".into()));
     }
     if outer[1].0 != 0xA0 {
         return Err(EncryptionError::Format(
@@ -1327,12 +1298,11 @@ fn pkcs7_unwrap_one(
         for (t, v) in rchildren {
             if t == 0x30 {
                 // Could be KeyEncryptionAlgorithm; inspect OID if present.
-                if let Ok(alg_children) = parse_children(v) {
-                    if let Some((ot, ov)) = alg_children.first() {
-                        if oid_matches(*ot, ov, OID_RSAES_OAEP) {
-                            is_oaep = true;
-                        }
-                    }
+                if let Ok(alg_children) = parse_children(v)
+                    && let Some((ot, ov)) = alg_children.first()
+                    && oid_matches(*ot, ov, OID_RSAES_OAEP)
+                {
+                    is_oaep = true;
                 }
             } else if t == 0x04 {
                 enc_key = Some(v.to_vec());
@@ -1385,9 +1355,8 @@ fn pkcs7_unwrap_one(
             }
         }
     }
-    Err(last_err.unwrap_or_else(|| {
-        EncryptionError::DecryptionFailed("PKCS7: decryption failed".into())
-    }))
+    Err(last_err
+        .unwrap_or_else(|| EncryptionError::DecryptionFailed("PKCS7: decryption failed".into())))
 }
 
 fn pkcs7_decrypt_content(
@@ -1402,9 +1371,8 @@ fn pkcs7_decrypt_content(
     let is_cbc128 = oid_matches(alg_tag, alg_val, OID_AES128_CBC);
     let is_cbc256 = oid_matches(alg_tag, alg_val, OID_AES256_CBC);
     if is_gcm128 || is_gcm256 {
-        let (ptag, pval) = params.ok_or_else(|| {
-            EncryptionError::Format("PKCS7: missing AES-GCM parameters".into())
-        })?;
+        let (ptag, pval) = params
+            .ok_or_else(|| EncryptionError::Format("PKCS7: missing AES-GCM parameters".into()))?;
         let pchildren;
         let pval = if ptag == 0x30 {
             pchildren = parse_children(pval)?;
@@ -1455,15 +1423,12 @@ fn pkcs7_decrypt_content(
         let plain = decrypt_aead(cipher, content_key, Some(nonce), &[], enc, tag)?;
         Ok(plain)
     } else if is_cbc128 || is_cbc256 {
-        let (ptag, pval) = params.ok_or_else(|| {
-            EncryptionError::Format("PKCS7: missing AES-CBC parameters".into())
-        })?;
+        let (ptag, pval) = params
+            .ok_or_else(|| EncryptionError::Format("PKCS7: missing AES-CBC parameters".into()))?;
         let iv = if ptag == 0x04 {
             pval
         } else {
-            return Err(EncryptionError::Format(
-                "PKCS7: invalid AES-CBC IV".into(),
-            ));
+            return Err(EncryptionError::Format("PKCS7: invalid AES-CBC IV".into()));
         };
         let cipher = if is_cbc128 {
             Cipher::aes_128_cbc()
@@ -1511,16 +1476,12 @@ pub fn decrypt_media_type(media_type: &str) -> Result<String, EncryptionError> {
         .strip_suffix("+encrypted")
         .map(str::to_string)
         .ok_or_else(|| {
-            EncryptionError::Format(format!(
-                "unsupported mediaType to decrypt: {media_type:?}"
-            ))
+            EncryptionError::Format(format!("unsupported mediaType to decrypt: {media_type:?}"))
         })
 }
 
 /// Remove all `org.opencontainers.image.enc.*` annotations from a map.
-pub fn filter_encryption_annotations(
-    annotations: &mut BTreeMap<String, String>,
-) {
+pub fn filter_encryption_annotations(annotations: &mut BTreeMap<String, String>) {
     annotations.retain(|k, _| !k.starts_with(ENCRYPTION_ANNOTATION_PREFIX));
 }
 
@@ -1613,13 +1574,17 @@ pub fn manifest_layer_descriptor(
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
     use super::*;
 
     #[test]
     fn der_roundtrip() {
         let seq = der_seq(vec![
             der_oid(OID_AES128_GCM),
-            der_seq(vec![der_octet(b"123456789012"), der_integer_unsigned(&[16])]),
+            der_seq(vec![
+                der_octet(b"123456789012"),
+                der_integer_unsigned(&[16]),
+            ]),
         ]);
         let (tag, content, rest) = parse_tlv(&seq).unwrap();
         assert_eq!(tag, 0x30);

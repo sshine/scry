@@ -123,7 +123,12 @@ impl AuthFile {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(Self::default());
             }
-            Err(source) => return Err(AuthError::Read { path: path.to_path_buf(), source }),
+            Err(source) => {
+                return Err(AuthError::Read {
+                    path: path.to_path_buf(),
+                    source,
+                });
+            }
         };
         if raw.iter().all(|byte| byte.is_ascii_whitespace()) {
             return Err(AuthError::InvalidJson {
@@ -148,11 +153,12 @@ impl AuthFile {
                 Value::Null => {}
                 Value::Object(auths) => {
                     for (key, value) in auths {
-                        let entry: AuthEntry =
-                            serde_json::from_value(value).map_err(|source| AuthError::ReadJson {
+                        let entry: AuthEntry = serde_json::from_value(value).map_err(|source| {
+                            AuthError::ReadJson {
                                 path: path.to_path_buf(),
                                 source,
-                            })?;
+                            }
+                        })?;
                         auth_file.auths.insert(key, entry);
                     }
                 }
@@ -196,7 +202,12 @@ impl AuthFile {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(Self::default());
             }
-            Err(source) => return Err(AuthError::Read { path: path.to_path_buf(), source }),
+            Err(source) => {
+                return Err(AuthError::Read {
+                    path: path.to_path_buf(),
+                    source,
+                });
+            }
         };
         if raw.iter().all(|byte| byte.is_ascii_whitespace()) {
             return Err(AuthError::InvalidJson {
@@ -236,19 +247,21 @@ impl AuthFile {
         let auths = serde_json::to_value(&self.auths).unwrap_or_else(|_| Value::Object(Map::new()));
         root.insert("auths".to_string(), auths);
         if !self.cred_helpers.is_empty()
-            && let Ok(value) = serde_json::to_value(&self.cred_helpers) {
-                root.insert("credHelpers".to_string(), value);
-            }
+            && let Ok(value) = serde_json::to_value(&self.cred_helpers)
+        {
+            root.insert("credHelpers".to_string(), value);
+        }
         Value::Object(root)
     }
 
     /// Writes the credentials file atomically with mode 0600.
     pub fn save(&self, path: &Path) -> Result<(), AuthError> {
         let value = self.to_json_value();
-        let mut data = serde_json::to_vec_pretty(&value).map_err(|source| AuthError::Serialize {
-            path: path.to_path_buf(),
-            source,
-        })?;
+        let mut data =
+            serde_json::to_vec_pretty(&value).map_err(|source| AuthError::Serialize {
+                path: path.to_path_buf(),
+                source,
+            })?;
         data.push(b'\n');
         write_file_atomic(path, &data).map_err(|source| AuthError::Write {
             path: path.to_path_buf(),
@@ -372,12 +385,10 @@ fn decode_entry(key: &str, entry: &AuthEntry) -> Result<Option<Credentials>, Aut
 
     if let Some(auth) = entry.auth.as_deref().filter(|auth| !auth.is_empty()) {
         had_auth_field = true;
-        let decoded = BASE64
-            .decode(auth)
-            .map_err(|source| AuthError::Base64 {
-                key: key.to_string(),
-                source,
-            })?;
+        let decoded = BASE64.decode(auth).map_err(|source| AuthError::Base64 {
+            key: key.to_string(),
+            source,
+        })?;
         let decoded = String::from_utf8_lossy(&decoded);
         match decoded.split_once(':') {
             Some((user, pass)) => {
@@ -493,9 +504,10 @@ fn current_uid() -> u32 {
 
 fn default_primary_auth_path() -> PathBuf {
     if let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR")
-        && !runtime_dir.is_empty() {
-            return PathBuf::from(runtime_dir).join("containers/auth.json");
-        }
+        && !runtime_dir.is_empty()
+    {
+        return PathBuf::from(runtime_dir).join("containers/auth.json");
+    }
     #[cfg(target_os = "linux")]
     {
         PathBuf::from(format!("/run/containers/{}/auth.json", current_uid()))
@@ -544,33 +556,35 @@ pub fn resolve_auth_paths(options: &AuthFileOptions) -> Result<ResolvedAuthPaths
         });
     }
     if let Some(env_path) = std::env::var_os("REGISTRY_AUTH_FILE")
-        && !env_path.is_empty() {
-            let path = PathBuf::from(env_path);
-            return Ok(ResolvedAuthPaths {
-                primary: path.clone(),
-                write_path: path.clone(),
-                docker_compat: false,
-                user_specified: true,
-                read_paths: vec![AuthPathEntry {
-                    path,
-                    legacy: false,
-                }],
-            });
-        }
+        && !env_path.is_empty()
+    {
+        let path = PathBuf::from(env_path);
+        return Ok(ResolvedAuthPaths {
+            primary: path.clone(),
+            write_path: path.clone(),
+            docker_compat: false,
+            user_specified: true,
+            read_paths: vec![AuthPathEntry {
+                path,
+                legacy: false,
+            }],
+        });
+    }
     if let Some(docker_config) = std::env::var_os("DOCKER_CONFIG")
-        && !docker_config.is_empty() {
-            let path = PathBuf::from(docker_config).join("config.json");
-            return Ok(ResolvedAuthPaths {
-                primary: path.clone(),
-                write_path: path.clone(),
-                docker_compat: true,
-                user_specified: true,
-                read_paths: vec![AuthPathEntry {
-                    path,
-                    legacy: false,
-                }],
-            });
-        }
+        && !docker_config.is_empty()
+    {
+        let path = PathBuf::from(docker_config).join("config.json");
+        return Ok(ResolvedAuthPaths {
+            primary: path.clone(),
+            write_path: path.clone(),
+            docker_compat: true,
+            user_specified: true,
+            read_paths: vec![AuthPathEntry {
+                path,
+                legacy: false,
+            }],
+        });
+    }
 
     let primary = default_primary_auth_path();
     let home = std::env::var_os("HOME")
@@ -635,9 +649,10 @@ pub fn lookup_credentials_with_path(
             AuthFile::load(&entry.path)?
         };
         if let Some(credentials) = file.get(key)?
-            && !credentials.is_empty() {
-                return Ok(Some((credentials, entry.path.clone())));
-            }
+            && !credentials.is_empty()
+        {
+            return Ok(Some((credentials, entry.path.clone())));
+        }
     }
     Ok(None)
 }
@@ -841,11 +856,12 @@ pub fn parse_credentials_key(
         )));
     }
     if let Some((_, rest)) = key.split_once('/')
-        && rest.contains(':') {
-            return Err(AuthError::Message(format!(
-                "parse reference from {key:?}: contains a tag"
-            )));
-        }
+        && rest.contains(':')
+    {
+        return Err(AuthError::Message(format!(
+            "parse reference from {key:?}: contains a tag"
+        )));
+    }
     Ok((key, registry))
 }
 
@@ -894,7 +910,10 @@ pub fn write_credentials(
         }
         if matches!(
             key,
-            "docker.io" | "https://index.docker.io/v1/" | "index.docker.io" | "registry-1.docker.io"
+            "docker.io"
+                | "https://index.docker.io/v1/"
+                | "index.docker.io"
+                | "registry-1.docker.io"
         ) {
             "https://index.docker.io/v1/".to_string()
         } else {
@@ -923,7 +942,10 @@ fn write_identity_token(
     let write_key = if paths.docker_compat
         && matches!(
             key,
-            "docker.io" | "https://index.docker.io/v1/" | "index.docker.io" | "registry-1.docker.io"
+            "docker.io"
+                | "https://index.docker.io/v1/"
+                | "index.docker.io"
+                | "registry-1.docker.io"
         ) {
         "https://index.docker.io/v1/"
     } else {
@@ -1026,14 +1048,7 @@ pub async fn login(registry: &str, options: &LoginOptions) -> Result<LoginOutcom
         Some(Credentials::new(username.clone(), password.clone()))
     };
 
-    match validate_credentials(
-        &registry_host,
-        options,
-        credentials,
-        registry_token.clone(),
-    )
-    .await
-    {
+    match validate_credentials(&registry_host, options, credentials, registry_token.clone()).await {
         Ok(()) => {
             let written_username = username;
             let auth_file = if options.write_back {
@@ -1071,10 +1086,7 @@ pub async fn login(registry: &str, options: &LoginOptions) -> Result<LoginOutcom
 }
 
 /// Removes credentials for a registry (or all registries with `--all`).
-pub fn logout(
-    registry: Option<&str>,
-    options: &LogoutOptions,
-) -> Result<LogoutOutcome, AuthError> {
+pub fn logout(registry: Option<&str>, options: &LogoutOptions) -> Result<LogoutOutcome, AuthError> {
     for explicit in [&options.authfile, &options.compat_auth_file]
         .into_iter()
         .flatten()

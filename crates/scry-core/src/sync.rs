@@ -8,20 +8,20 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-use crate::auth::{
-    AuthFileOptions, Credentials, lookup_credentials, resolve_auth_paths,
-};
+use crate::auth::{AuthFileOptions, Credentials, lookup_credentials, resolve_auth_paths};
 use crate::compression::CompressionAlgorithm;
-use crate::config::{ConfigOptions, RegistriesConfig, load_registries_conf};
-use crate::copy::{
-    CopyOptions, CryptoOptions, MultiArchSelection, SigningOptions, copy_image,
+use crate::config::{
+    ConfigOptions, RegistriesConfig, RegistriesDConfig, load_registries_conf, load_registries_d,
 };
+use crate::copy::{CopyOptions, CryptoOptions, MultiArchSelection, SigningOptions, copy_image};
 use crate::digest::Digest;
 use crate::error::{Error, Result};
 use crate::manifest::Platform;
-use crate::reference::{DockerReference, ImageReference};
+use crate::policy::{ImageInfo, Policy, PolicyContext, PolicyRequirement};
+use crate::reference::{DockerReference, ImageReference, ReferenceSpec, Transport};
 use crate::registry::{ClientConfig, RegistryClient, RegistryError};
 use crate::remote::{RemoteDestination, RemoteSource};
+use crate::signing::ImageSignature;
 use crate::transport::{
     ImageDestination, ImageSource, SystemContext, open_destination, open_source,
 };
@@ -178,6 +178,13 @@ pub struct SyncOptions {
     pub crypto: CryptoOptions,
     /// Suppress copy engine progress messages.
     pub quiet: bool,
+    /// Use an "allow everything" policy (`--insecure-policy`).
+    pub insecure_policy: bool,
+    /// Explicit trust policy file (`--policy`).
+    pub policy_path: Option<PathBuf>,
+    /// Require at least one policy requirement to verify signatures
+    /// (`--require-signed`).
+    pub require_signed: bool,
     /// Global config paths (`--registries-conf`, `--registries.d`,
     /// `--tls-details`).
     pub registries_conf: Option<PathBuf>,
@@ -230,17 +237,20 @@ pub async fn sync_images(options: &SyncOptions) -> Result<SyncResult> {
 /// Like [`sync_images`], but returns the populated [`SyncResult`] (including
 /// collected errors and messages) even when some image copies failed.
 pub async fn sync_images_collect(options: &SyncOptions) -> Result<SyncResult> {
+    let policy_context = load_policy_context(options)?;
     validate_transports(options)?;
     options.src.validate()?;
     options.dest.validate()?;
     let dest_registry_options = resolve_docker_options(&options.dest)?;
-    let registries_config = load_registries_conf(&ConfigOptions {
+    let config_options = ConfigOptions {
         registries_conf: options.registries_conf.clone(),
         registries_conf_dir: options.registries_conf_dir.clone(),
         registries_dir: options.registries_dir.clone(),
         tls_details: options.tls_details.clone(),
-    })
-    .map_err(|error| Error::Other(error.to_string()))?;
+    };
+    let registries_config =
+        load_registries_conf(&config_options).map_err(|error| Error::Other(error.to_string()))?;
+    let registries_d = load_registries_d(&config_options).unwrap_or_default();
 
     let mut result = SyncResult::default();
     let source_repos = discover_sources(options, &registries_config, &mut result.messages).await?;
@@ -267,10 +277,7 @@ pub async fn sync_images_collect(options: &SyncOptions) -> Result<SyncResult> {
                     .write(true)
                     .open(path)
                     .map_err(|error| {
-                        Error::Other(format!(
-                            "creating digest file: {}: {error}",
-                            path.display()
-                        ))
+                        Error::Other(format!("creating digest file: {}: {error}", path.display()))
                     })?;
                 Some(file)
             }
@@ -292,40 +299,68 @@ pub async fn sync_images_collect(options: &SyncOptions) -> Result<SyncResult> {
                 posix_join(&options.destination, &dest_suffix),
                 options.append_suffix
             );
-            let dest_ref = destination_reference(
-                &options.dest_transport,
-                &destination_arg,
-                options,
-            )?;
+            let dest_ref =
+                destination_reference(&options.dest_transport, &destination_arg, options)?;
             let to_display = dest_ref.canonical_string();
 
-            if options.dry_run {
-                result.messages.push(format!(
-                    "Would have copied image ref {}/{} from={} to={}",
-                    counter + 1,
-                    total,
-                    source_image.from_display,
-                    to_display
-                ));
-                result.images_number += 1;
-                continue;
-            }
+            let outcome: Result<Option<crate::copy::CopyResult>> = if options.dry_run {
+                if policy_allows_without_source(options, &policy_context, source_image) {
+                    Ok(None)
+                } else {
+                    verify_source_policy(
+                        options,
+                        &policy_context,
+                        source_repo,
+                        source_image,
+                        &registries_config,
+                        &registries_d,
+                        &sys_source,
+                    )
+                    .await
+                    .map(|()| None)
+                }
+            } else {
+                match verify_source_policy(
+                    options,
+                    &policy_context,
+                    source_repo,
+                    source_image,
+                    &registries_config,
+                    &registries_d,
+                    &sys_source,
+                )
+                .await
+                {
+                    Ok(()) => copy_one_image(
+                        options,
+                        source_repo,
+                        source_image,
+                        &dest_ref,
+                        &dest_registry_options,
+                        &registries_config,
+                        &registries_d,
+                        &sys_source,
+                        &sys_dest,
+                        &copy_options,
+                    )
+                    .await
+                    .map(Some),
+                    Err(error) => Err(error),
+                }
+            };
 
-            let copy_outcome = copy_one_image(
-                options,
-                source_repo,
-                source_image,
-                &dest_ref,
-                &dest_registry_options,
-                &registries_config,
-                &sys_source,
-                &sys_dest,
-                &copy_options,
-            )
-            .await;
-
-            match copy_outcome {
-                Ok(copy_result) => {
+            match outcome {
+                Ok(None) => {
+                    result.messages.push(format!(
+                        "Would have copied image ref {}/{} from={} to={}",
+                        counter + 1,
+                        total,
+                        source_image.from_display,
+                        to_display
+                    ));
+                    result.images_number += 1;
+                }
+                Ok(Some(copy_result)) => {
                     result.messages.push(format!(
                         "Copying image ref {}/{} from={} to={}",
                         counter + 1,
@@ -346,19 +381,15 @@ pub async fn sync_images_collect(options: &SyncOptions) -> Result<SyncResult> {
                                 .as_deref()
                                 .map(|path| path.display().to_string())
                                 .unwrap_or_default();
-                            Error::Other(format!(
-                                "writing digest to file {path:?}: {error}"
-                            ))
+                            Error::Other(format!("writing digest to file {path:?}: {error}"))
                         })?;
                     }
                     result.images_number += 1;
                 }
                 Err(error) => {
                     if !options.keep_going {
-                        let message = format!(
-                            "copying ref {:?}: {error}",
-                            source_image.from_display
-                        );
+                        let message =
+                            format!("copying ref {:?}: {error}", source_image.from_display);
                         return if error.is_not_found() {
                             Err(Error::ImageNotFound(message))
                         } else {
@@ -405,14 +436,9 @@ pub async fn sync_images_collect(options: &SyncOptions) -> Result<SyncResult> {
 
 fn validate_transports(options: &SyncOptions) -> Result<()> {
     if options.src_transport.is_empty() {
-        return Err(Error::Other(
-            "a source transport must be specified".into(),
-        ));
+        return Err(Error::Other("a source transport must be specified".into()));
     }
-    if !matches!(
-        options.src_transport.as_str(),
-        "docker" | "dir" | "yaml"
-    ) {
+    if !matches!(options.src_transport.as_str(), "docker" | "dir" | "yaml") {
         return Err(Error::Other(format!(
             "{:?} is not a valid source transport",
             options.src_transport
@@ -495,9 +521,7 @@ async fn discover_sources(
             .await
         }
         "dir" => discover_dir_source(options),
-        "yaml" => {
-            discover_yaml_source(options, &options.src, registries_config, messages).await
-        }
+        "yaml" => discover_yaml_source(options, &options.src, registries_config, messages).await,
         other => Err(Error::Other(format!(
             "{other:?} is not a valid source transport"
         ))),
@@ -707,9 +731,7 @@ async fn discover_yaml_source(
     let path = &options.source;
     let content = std::fs::read_to_string(path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
-            Error::Other(format!(
-                "open {path}: no such file or directory"
-            ))
+            Error::Other(format!("open {path}: no such file or directory"))
         } else {
             Error::Other(format!("reading {path}: {error}"))
         }
@@ -717,9 +739,8 @@ async fn discover_yaml_source(
     let config: BTreeMap<String, YamlRegistryConfig> = if content.trim().is_empty() {
         BTreeMap::new()
     } else {
-        serde_yaml::from_str(&content).map_err(|error| {
-            Error::Other(format!("unmarshaling {path:?}: {error}"))
-        })?
+        serde_yaml::from_str(&content)
+            .map_err(|error| Error::Other(format!("unmarshaling {path:?}: {error}")))?
     };
 
     let mut repos = Vec::new();
@@ -729,9 +750,7 @@ async fn discover_yaml_source(
             && registry_config.images_by_tag_regex.is_empty()
             && registry_config.images_by_semver.is_empty()
         {
-            messages.push(format!(
-                "No images specified for registry {registry_name}"
-            ));
+            messages.push(format!("No images specified for registry {registry_name}"));
             continue;
         }
 
@@ -828,10 +847,7 @@ async fn discover_yaml_source(
     Ok(repos)
 }
 
-fn parse_yaml_reference(
-    repo_ref: &DockerReference,
-    reference: &str,
-) -> Result<DockerReference> {
+fn parse_yaml_reference(repo_ref: &DockerReference, reference: &str) -> Result<DockerReference> {
     if let Ok(digest) = Digest::parse(reference) {
         return Ok(repo_ref.with_digest(digest));
     }
@@ -946,12 +962,10 @@ async fn discover_yaml_filtered(
         for tag in tags {
             let matched = match &filter {
                 PreparedFilter::Regex(regex) => regex.is_match(&tag),
-                PreparedFilter::Semver(constraint) => {
-                    match lenient_version(&tag) {
-                        Some(version) => constraint.matches(&version),
-                        None => false,
-                    }
-                }
+                PreparedFilter::Semver(constraint) => match lenient_version(&tag) {
+                    Some(version) => constraint.matches(&version),
+                    None => false,
+                },
             };
             if !matched {
                 continue;
@@ -994,8 +1008,8 @@ impl SemverConstraint {
                 return Err(format!("empty semver constraint in {input:?}"));
             }
             let normalized = normalize_semver_branch(branch);
-            let requirement = semver::VersionReq::parse(&normalized)
-                .map_err(|error| format!("{error}"))?;
+            let requirement =
+                semver::VersionReq::parse(&normalized).map_err(|error| format!("{error}"))?;
             branches.push(requirement);
         }
         if branches.is_empty() {
@@ -1005,9 +1019,7 @@ impl SemverConstraint {
     }
 
     fn matches(&self, version: &semver::Version) -> bool {
-        self.branches
-            .iter()
-            .any(|branch| branch.matches(version))
+        self.branches.iter().any(|branch| branch.matches(version))
     }
 }
 
@@ -1033,13 +1045,9 @@ fn normalize_semver_branch(branch: &str) -> String {
             && index + 1 < bytes.len()
             && matches!(bytes[index + 1], b'<' | b'>' | b'=' | b'^' | b'~')
         {
-            let previous = out
-                .chars()
-                .rev()
-                .find(|ch| !ch.is_whitespace());
-            let needs_comma = previous.is_some_and(|ch| {
-                !matches!(ch, ',' | '<' | '>' | '=' | '^' | '~')
-            });
+            let previous = out.chars().rev().find(|ch| !ch.is_whitespace());
+            let needs_comma =
+                previous.is_some_and(|ch| !matches!(ch, ',' | '<' | '>' | '=' | '^' | '~'));
             if needs_comma {
                 out.push(',');
             }
@@ -1069,9 +1077,7 @@ fn lenient_version(tag: &str) -> Option<semver::Version> {
         return Some(version);
     }
     // Masterminds accepts partial versions like "1.2" or "1".
-    let split_index = stripped
-        .find(['-', '+'])
-        .unwrap_or(stripped.len());
+    let split_index = stripped.find(['-', '+']).unwrap_or(stripped.len());
     let core = &stripped[..split_index];
     let suffix = &stripped[split_index..];
     let parts: Vec<&str> = core.split('.').collect();
@@ -1300,18 +1306,92 @@ fn build_copy_options(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn copy_one_image(
+fn load_policy_context(options: &SyncOptions) -> Result<PolicyContext> {
+    let policy = if options.insecure_policy {
+        Policy::insecure()
+    } else {
+        let path_string = match &options.policy_path {
+            Some(path) => Some(path.to_str().ok_or_else(|| {
+                Error::Other(format!(
+                    "loading trust policy: policy path is not valid UTF-8: {}",
+                    path.display()
+                ))
+            })?),
+            None => None,
+        };
+        Policy::load_default(path_string)
+            .map_err(|error| Error::Other(format!("loading trust policy: {error}")))?
+    };
+    let mut context = PolicyContext::new(policy);
+    context.require_signature_verification(options.require_signed);
+    Ok(context)
+}
+
+fn wrap_policy_error(error: impl std::fmt::Display) -> Error {
+    let message = error.to_string();
+    if message.starts_with("Source image rejected: ") {
+        Error::Other(message)
+    } else {
+        Error::Other(format!("Source image rejected: {message}"))
+    }
+}
+
+fn image_info_for_policy(
+    source_image: &SourceImage,
+    manifest: Vec<u8>,
+    signatures: Vec<ImageSignature>,
+) -> Result<ImageInfo> {
+    let info = match source_image.image_ref.transport() {
+        Transport::Docker => {
+            let docker_ref = source_image.docker_ref.as_ref().ok_or_else(|| {
+                Error::Other("internal error: docker source missing reference".into())
+            })?;
+            ImageInfo::docker(&docker_ref.to_string(), manifest).map_err(wrap_policy_error)?
+        }
+        Transport::Dir => {
+            let ReferenceSpec::Dir { path } = source_image.image_ref.spec() else {
+                return Err(Error::Other(
+                    "internal error: dir source reference missing path".into(),
+                ));
+            };
+            ImageInfo::dir(&path.to_string_lossy(), manifest).map_err(wrap_policy_error)?
+        }
+        transport => ImageInfo::new(
+            transport.as_str(),
+            source_image.image_ref.canonical_string(),
+            Vec::new(),
+            source_image.docker_ref.as_ref().map(ToString::to_string),
+            manifest,
+        ),
+    };
+    Ok(info.with_signatures(signatures))
+}
+
+fn policy_allows_without_source(
+    options: &SyncOptions,
+    policy_context: &PolicyContext,
+    source_image: &SourceImage,
+) -> bool {
+    if options.require_signed {
+        return false;
+    }
+    let Ok(info) = image_info_for_policy(source_image, Vec::new(), Vec::new()) else {
+        return false;
+    };
+    let requirements = policy_context.requirements_for_image(&info);
+    requirements
+        .iter()
+        .all(|requirement| matches!(requirement, PolicyRequirement::InsecureAcceptAnything))
+}
+
+fn open_sync_source(
     options: &SyncOptions,
     source_repo: &SourceRepo,
     source_image: &SourceImage,
-    dest_ref: &ImageReference,
-    dest_registry_options: &ResolvedRegistryOptions,
     registries_config: &RegistriesConfig,
+    registries_d: &RegistriesDConfig,
     sys_source: &SystemContext,
-    sys_dest: &SystemContext,
-    copy_options: &CopyOptions,
-) -> Result<crate::copy::CopyResult> {
+) -> Result<Box<dyn ImageSource>> {
     let source: Box<dyn ImageSource> = match &source_image.docker_ref {
         Some(docker_ref) => {
             let registry_options = source_repo.registry.as_ref().ok_or_else(|| {
@@ -1323,10 +1403,74 @@ async fn copy_one_image(
                 &docker_ref.name(),
                 registries_config,
             )?;
-            Box::new(RemoteSource::new(source_image.image_ref.clone(), client)?)
+            let remote = RemoteSource::new(source_image.image_ref.clone(), client)?
+                .with_registries_d(registries_d.clone());
+            Box::new(remote)
         }
         None => open_source(&source_image.image_ref, sys_source)?,
     };
+    Ok(source)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn verify_source_policy(
+    options: &SyncOptions,
+    policy_context: &PolicyContext,
+    source_repo: &SourceRepo,
+    source_image: &SourceImage,
+    registries_config: &RegistriesConfig,
+    registries_d: &RegistriesDConfig,
+    sys_source: &SystemContext,
+) -> Result<()> {
+    let source = open_sync_source(
+        options,
+        source_repo,
+        source_image,
+        registries_config,
+        registries_d,
+        sys_source,
+    )?;
+    let result = async {
+        let manifest = source.manifest().await?;
+        let raw_signatures = source.signatures(None).await.unwrap_or_default();
+        let signatures: Vec<ImageSignature> = raw_signatures
+            .into_iter()
+            .map(|blob| {
+                ImageSignature::from_blob(&blob).unwrap_or(ImageSignature::SimpleSigning(blob))
+            })
+            .collect();
+        let info = image_info_for_policy(source_image, manifest.bytes.clone(), signatures)?;
+        policy_context
+            .verify_image(&info)
+            .map(|_| ())
+            .map_err(wrap_policy_error)
+    }
+    .await;
+    let _ = source.close().await;
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn copy_one_image(
+    options: &SyncOptions,
+    source_repo: &SourceRepo,
+    source_image: &SourceImage,
+    dest_ref: &ImageReference,
+    dest_registry_options: &ResolvedRegistryOptions,
+    registries_config: &RegistriesConfig,
+    registries_d: &RegistriesDConfig,
+    sys_source: &SystemContext,
+    sys_dest: &SystemContext,
+    copy_options: &CopyOptions,
+) -> Result<crate::copy::CopyResult> {
+    let source = open_sync_source(
+        options,
+        source_repo,
+        source_image,
+        registries_config,
+        registries_d,
+        sys_source,
+    )?;
 
     let mut destination: Box<dyn ImageDestination> = match dest_ref.transport() {
         crate::reference::Transport::Docker => {
@@ -1341,9 +1485,7 @@ async fn copy_one_image(
             )?;
             Box::new(RemoteDestination::new(dest_ref.clone(), client)?)
         }
-        crate::reference::Transport::Dir => {
-            open_destination(dest_ref, sys_dest)?
-        }
+        crate::reference::Transport::Dir => open_destination(dest_ref, sys_dest)?,
         _ => {
             return Err(Error::Unsupported(format!(
                 "destination transport '{}' is not supported by sync",
@@ -1377,7 +1519,10 @@ mod tests {
             posix_join("my-registry.local.lan", "/quay.io/libpod/busybox:latest"),
             "my-registry.local.lan/quay.io/libpod/busybox:latest"
         );
-        assert_eq!(posix_base("/quay.io/libpod/busybox:latest"), "busybox:latest");
+        assert_eq!(
+            posix_base("/quay.io/libpod/busybox:latest"),
+            "busybox:latest"
+        );
         assert_eq!(posix_base("busybox:latest"), "busybox:latest");
     }
 
@@ -1389,7 +1534,10 @@ mod tests {
         assert!(constraint.matches(&lenient_version("2.0.0").unwrap()));
         assert!(!constraint.matches(&lenient_version("1.1.9").unwrap()));
         assert!(lenient_version("v1.2").is_none_or(|version| version.minor == 2));
-        assert_eq!(lenient_version("1.2").unwrap(), semver::Version::new(1, 2, 0));
+        assert_eq!(
+            lenient_version("1.2").unwrap(),
+            semver::Version::new(1, 2, 0)
+        );
 
         let ranged = SemverConstraint::parse(">= 1.2.0, < 2.0.0 || 3.0.0").unwrap();
         assert!(ranged.matches(&lenient_version("1.5.0").unwrap()));

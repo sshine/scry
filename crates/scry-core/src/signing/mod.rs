@@ -73,7 +73,6 @@ pub(crate) mod base64_serde {
             .decode(s.as_bytes())
             .map_err(serde::de::Error::custom)
     }
-
 }
 
 /// Format identifier for signature blobs (compatible with containers/image's
@@ -150,9 +149,9 @@ impl ImageSignature {
                 let chunk = &rest[nl + 1..];
                 match format {
                     b"simple-signing" => Ok(ImageSignature::SimpleSigning(chunk.to_vec())),
-                    b"sigstore-json" => {
-                        Ok(ImageSignature::Sigstore(SigstoreSignature::from_json_bytes(chunk)?))
-                    }
+                    b"sigstore-json" => Ok(ImageSignature::Sigstore(
+                        SigstoreSignature::from_json_bytes(chunk)?,
+                    )),
                     other => Err(SigningError::Format(format!(
                         "unrecognized signature format {:?}",
                         String::from_utf8_lossy(other)

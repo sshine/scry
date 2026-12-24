@@ -437,6 +437,7 @@ pub struct DockerArchiveDestination {
     path: PathBuf,
     additional_tags: Vec<DockerReference>,
     blobs: HashMap<Digest, Vec<u8>>,
+    blob_order: Vec<Digest>,
     manifest: Option<ImageManifest>,
 }
 
@@ -476,6 +477,7 @@ impl DockerArchiveDestination {
             path: path.to_path_buf(),
             additional_tags: sys.docker_archive_additional_tags.clone(),
             blobs: HashMap::new(),
+            blob_order: Vec::new(),
             manifest: None,
         })
     }
@@ -556,7 +558,9 @@ impl ImageDestination for DockerArchiveDestination {
         _media_type: Option<&str>,
     ) -> Result<()> {
         verify_blob_digest(digest, data)?;
-        self.blobs.insert(digest.clone(), data.to_vec());
+        if self.blobs.insert(digest.clone(), data.to_vec()).is_none() {
+            self.blob_order.push(digest.clone());
+        }
         Ok(())
     }
 
@@ -618,32 +622,77 @@ impl ImageDestination for DockerArchiveDestination {
             Error::Other(format!("creating archive {:?}: {e}", self.path.display()))
         })?;
         let mut builder = tar::Builder::new(file);
+        let config_value: Value = serde_json::from_slice(&config_bytes)
+            .map_err(|e| Error::InvalidConfig(format!("decoding image config: {e}")))?;
 
-        // Physical layer files.
-        let mut layer_paths = Vec::with_capacity(manifest.layers.len());
+        // Physical layer files. containers/image writes every uploaded blob
+        // immediately, so unreferenced blobs (such as the throwaway schema 1
+        // empty layer) are part of the archive too. Reconstruct source layer
+        // order from the config history so schema 1's throwaway layers land
+        // between the right non-empty layers.
+        let manifest_layer_digests: BTreeSet<Digest> =
+            manifest.layers.iter().map(|l| l.digest.clone()).collect();
+        let extra_layer_digests: Vec<Digest> = self
+            .blob_order
+            .iter()
+            .filter(|digest| {
+                **digest != manifest.config.digest && !manifest_layer_digests.contains(*digest)
+            })
+            .cloned()
+            .collect();
+        let mut ordered_layers = Vec::new();
+        let mut next_layer = 0usize;
+        let mut next_extra = 0usize;
+        if let Some(history) = config_value.get("history").and_then(Value::as_array) {
+            for item in history {
+                let empty = item
+                    .get("empty_layer")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if empty {
+                    if next_extra < extra_layer_digests.len() {
+                        ordered_layers.push(extra_layer_digests[next_extra].clone());
+                        next_extra += 1;
+                    }
+                } else if next_layer < manifest.layers.len() {
+                    ordered_layers.push(manifest.layers[next_layer].digest.clone());
+                    next_layer += 1;
+                }
+            }
+        }
+        for layer in &manifest.layers[next_layer..] {
+            ordered_layers.push(layer.digest.clone());
+        }
+        for digest in &extra_layer_digests[next_extra..] {
+            ordered_layers.push(digest.clone());
+        }
+
+        let layer_paths: Vec<String> = manifest
+            .layers
+            .iter()
+            .map(|layer| format!("{}.tar", layer.digest.hex()))
+            .collect();
         let mut written_blobs: BTreeSet<Digest> = BTreeSet::new();
-        for layer in &manifest.layers {
-            let layer_path = format!("{}.tar", layer.digest.hex());
-            if written_blobs.insert(layer.digest.clone()) {
+        for digest in &ordered_layers {
+            if written_blobs.insert(digest.clone()) {
                 let data = self
                     .blobs
-                    .get(&layer.digest)
-                    .ok_or_else(|| Error::BlobNotFound(format!("Unknown blob {}", layer.digest)))?;
-                write_tar_file(&mut builder, &layer_path, data, 0o444)?;
+                    .get(digest)
+                    .ok_or_else(|| Error::BlobNotFound(format!("Unknown blob {digest}")))?;
+                write_tar_file(&mut builder, &format!("{}.tar", digest.hex()), data, 0o444)?;
             }
-            layer_paths.push(layer_path);
         }
         write_tar_file(&mut builder, &config_path, &config_bytes, 0o444)?;
 
         // Legacy metadata (`<layer-id>/{layer.tar,VERSION,json}` and
         // `repositories`) consumed by classic `docker load` implementations.
-        let config_value: Value = serde_json::from_slice(&config_bytes)
-            .map_err(|e| Error::InvalidConfig(format!("decoding image config: {e}")))?;
+        // Go marshals maps with sorted keys and HTML-escapes strings; matching
+        // that keeps layer IDs and `json` entries byte-identical to skopeo.
         let mut chain_id = String::new();
         let mut last_layer_id = String::new();
         let mut legacy_written: BTreeSet<String> = BTreeSet::new();
         for (i, layer) in manifest.layers.iter().enumerate() {
-            let mut layer_config = serde_json::Map::new();
+            let mut layer_config: BTreeMap<String, Value> = BTreeMap::new();
             if !last_layer_id.is_empty() {
                 layer_config.insert("parent".into(), Value::String(last_layer_id.clone()));
             }
@@ -669,11 +718,11 @@ impl ImageDestination for DockerArchiveDestination {
                 chain_id = Digest::from_bytes(combined.as_bytes()).to_string();
             }
             layer_config.insert("layer_id".into(), Value::String(chain_id.clone()));
-            let bytes_for_id = serde_json::to_vec(&Value::Object(layer_config.clone()))?;
+            let bytes_for_id = crate::schema1::go_json_escape(&serde_json::to_vec(&layer_config)?);
             let layer_id = Digest::from_bytes(&bytes_for_id).hex().to_string();
             layer_config.remove("layer_id");
             layer_config.insert("id".into(), Value::String(layer_id.clone()));
-            let legacy_json = serde_json::to_vec(&Value::Object(layer_config))?;
+            let legacy_json = crate::schema1::go_json_escape(&serde_json::to_vec(&layer_config)?);
 
             if legacy_written.insert(layer_id.clone()) {
                 let symlink_path = format!("{layer_id}/layer.tar");

@@ -1,19 +1,20 @@
+#![allow(clippy::unwrap_used)]
+
 use std::path::Path;
 
 use scry_core::signing::gpg::{
     KeyRing, generate_gpg_keypair, sign_manifest_with_keyring, untrusted_signature_info,
     verify_manifest_signature_with_keyring,
 };
-use scry_core::signing::sigstore::{
-    SigstoreSigner, SigstoreVerifier, generate_key_pair,
-};
+use scry_core::signing::sigstore::{SigstoreSigner, SigstoreVerifier, generate_key_pair};
 use scry_core::signing::storage::{
     fetch_lookaside_http_signatures, read_dir_signatures, read_lookaside_file_signatures,
     sigstore_attachment_tag, write_dir_signatures, write_lookaside_file_signatures,
 };
 use scry_core::signing::{ImageSignature, SigningError};
 
-const MANIFEST: &[u8] = b"{\"schemaVersion\":2,\"mediaType\":\"application/vnd.docker.distribution.manifest.v2+json\"}";
+const MANIFEST: &[u8] =
+    b"{\"schemaVersion\":2,\"mediaType\":\"application/vnd.docker.distribution.manifest.v2+json\"}";
 const REF: &str = "testing/manifest";
 
 #[test]
@@ -27,8 +28,8 @@ fn simple_signing_roundtrip_and_untrusted_dump() {
     let mut secret_ring = KeyRing::from_bytes(&secret).unwrap();
     secret_ring.merge(KeyRing::from_bytes(&public).unwrap());
 
-    let sig = sign_manifest_with_keyring(&secret_ring, MANIFEST, REF, "test@example.com", None)
-        .unwrap();
+    let sig =
+        sign_manifest_with_keyring(&secret_ring, MANIFEST, REF, "test@example.com", None).unwrap();
     assert_eq!(sig.first().map(|b| b & 0x80 != 0), Some(true));
 
     let (verified, used_fp) = verify_manifest_signature_with_keyring(
@@ -36,7 +37,7 @@ fn simple_signing_roundtrip_and_untrusted_dump() {
         MANIFEST,
         REF,
         &public_ring,
-        &[fp.clone()],
+        std::slice::from_ref(&fp),
     )
     .unwrap();
     assert_eq!(used_fp, fp);
@@ -47,33 +48,38 @@ fn simple_signing_roundtrip_and_untrusted_dump() {
     );
 
     // Wrong manifest, wrong reference, wrong trusted key.
-    assert!(verify_manifest_signature_with_keyring(
-        &sig,
-        b"other manifest",
-        REF,
-        &public_ring,
-        &[fp.clone()]
-    )
-    .is_err());
-    assert!(verify_manifest_signature_with_keyring(
-        &sig,
-        MANIFEST,
-        "other/manifest",
-        &public_ring,
-        &[fp.clone()]
-    )
-    .is_err());
-    let (_, other_pub) =
-        generate_gpg_keypair("Other <other@example.com>", None).unwrap();
+    assert!(
+        verify_manifest_signature_with_keyring(
+            &sig,
+            b"other manifest",
+            REF,
+            &public_ring,
+            std::slice::from_ref(&fp)
+        )
+        .is_err()
+    );
+    assert!(
+        verify_manifest_signature_with_keyring(
+            &sig,
+            MANIFEST,
+            "other/manifest",
+            &public_ring,
+            std::slice::from_ref(&fp)
+        )
+        .is_err()
+    );
+    let (_, other_pub) = generate_gpg_keypair("Other <other@example.com>", None).unwrap();
     let other_ring = KeyRing::from_bytes(&other_pub).unwrap();
-    assert!(verify_manifest_signature_with_keyring(
-        &sig,
-        MANIFEST,
-        REF,
-        &other_ring,
-        &[fp.clone()]
-    )
-    .is_err());
+    assert!(
+        verify_manifest_signature_with_keyring(
+            &sig,
+            MANIFEST,
+            REF,
+            &other_ring,
+            std::slice::from_ref(&fp)
+        )
+        .is_err()
+    );
 
     let info = untrusted_signature_info(&sig).unwrap();
     assert_eq!(info.untrusted_docker_reference, REF);
@@ -94,9 +100,14 @@ fn simple_signing_roundtrip_and_untrusted_dump() {
     assert!(json.contains("UntrustedShortKeyIdentifier"));
 
     // Any fingerprint accepts a key present in the ring.
-    let (_, used_any) =
-        verify_manifest_signature_with_keyring(&sig, MANIFEST, REF, &public_ring, &["any".to_string()])
-            .unwrap();
+    let (_, used_any) = verify_manifest_signature_with_keyring(
+        &sig,
+        MANIFEST,
+        REF,
+        &public_ring,
+        &["any".to_string()],
+    )
+    .unwrap();
     assert_eq!(used_any, fp);
 }
 
@@ -108,25 +119,13 @@ fn simple_signing_with_passphrase() {
     let fp = public_ring.public_fingerprints()[0].clone();
     let secret_ring = KeyRing::from_bytes(&secret).unwrap();
 
-    let sig = sign_manifest_with_keyring(
-        &secret_ring,
-        MANIFEST,
-        REF,
-        &fp,
-        Some("secret"),
-    )
-    .unwrap();
+    let sig = sign_manifest_with_keyring(&secret_ring, MANIFEST, REF, &fp, Some("secret")).unwrap();
     // Wrong passphrase fails.
     assert!(sign_manifest_with_keyring(&secret_ring, MANIFEST, REF, &fp, Some("wrong")).is_err());
     // Passphrase with newline is rejected like skopeo.
-    assert!(sign_manifest_with_keyring(
-        &secret_ring,
-        MANIFEST,
-        REF,
-        &fp,
-        Some("secret\n")
-    )
-    .is_err());
+    assert!(
+        sign_manifest_with_keyring(&secret_ring, MANIFEST, REF, &fp, Some("secret\n")).is_err()
+    );
     verify_manifest_signature_with_keyring(&sig, MANIFEST, REF, &public_ring, &[fp]).unwrap();
 }
 
@@ -164,7 +163,7 @@ fn gnupg_home_pubring_and_keybox() {
     blob[8..12].copy_from_slice(&21u32.to_be_bytes());
     blob[12..16].copy_from_slice(&(key_len as u32).to_be_bytes());
     blob.extend_from_slice(&public);
-    assert_eq!(blob.len() - 0, total);
+    assert_eq!(blob.len(), total);
     kbx.extend_from_slice(&blob);
     assert!(kbx.len() > blob_start);
     std::fs::write(dir2.path().join("pubring.kbx"), &kbx).unwrap();
@@ -190,10 +189,7 @@ fn bundled_skopeo_fixture_if_available() {
     let info = untrusted_signature_info(&signature).unwrap();
     assert_eq!(info.untrusted_docker_reference, "testing/manifest");
     assert_eq!(info.untrusted_short_key_identifier, "E932F44B23E8DD43");
-    assert_eq!(
-        info.untrusted_timestamp,
-        Some(1458239713)
-    );
+    assert_eq!(info.untrusted_timestamp, Some(1458239713));
     // Corrupt signature contents can still be dumped without verification.
     let corrupt = std::fs::read(fixtures.join("corrupt.signature")).unwrap();
     let corrupt_info = untrusted_signature_info(&corrupt).unwrap();
@@ -237,9 +233,14 @@ fn bundled_skopeo_fixture_if_available() {
 #[test]
 fn sigstore_keygen_sign_verify_and_blob() {
     let keys = generate_key_pair(b"pw").unwrap();
-    assert!(keys.private_key.starts_with(b"-----BEGIN ENCRYPTED COSIGN PRIVATE KEY-----"));
+    assert!(
+        keys.private_key
+            .starts_with(b"-----BEGIN ENCRYPTED COSIGN PRIVATE KEY-----")
+    );
     let signer = SigstoreSigner::from_private_key_bytes(&keys.private_key, b"pw").unwrap();
-    let sig = signer.sign_manifest(MANIFEST, "testing/manifest:latest").unwrap();
+    let sig = signer
+        .sign_manifest(MANIFEST, "testing/manifest:latest")
+        .unwrap();
     assert_eq!(
         sig.untrusted_mime_type,
         "application/vnd.dev.cosign.simplesigning.v1+json"
@@ -248,9 +249,11 @@ fn sigstore_keygen_sign_verify_and_blob() {
     verifier
         .verify_signature(&sig, MANIFEST, "testing/manifest:latest")
         .unwrap();
-    assert!(verifier
-        .verify_signature(&sig, MANIFEST, "other/manifest:latest")
-        .is_err());
+    assert!(
+        verifier
+            .verify_signature(&sig, MANIFEST, "other/manifest:latest")
+            .is_err()
+    );
 
     let blob = ImageSignature::Sigstore(sig.clone()).to_blob().unwrap();
     assert_eq!(blob[0], 0);
@@ -273,25 +276,19 @@ fn signature_storage_helpers() {
 
     let digest = scry_core::signing::manifest_digest(MANIFEST);
     write_lookaside_file_signatures(dir.path(), "repo/name", &digest, &image_sigs).unwrap();
-    let lookaside =
-        read_lookaside_file_signatures(dir.path(), "repo/name", &digest).unwrap();
+    let lookaside = read_lookaside_file_signatures(dir.path(), "repo/name", &digest).unwrap();
     assert_eq!(lookaside, image_sigs);
-    assert_eq!(sigstore_attachment_tag(&digest).unwrap().ends_with(".sig"), true);
+    assert!(sigstore_attachment_tag(&digest).unwrap().ends_with(".sig"));
 
     // HTTP fetch against an unavailable port returns an IO error.
     let rt = tokio::runtime::Runtime::new().unwrap();
-    let _ = rt.block_on(async {
+    rt.block_on(async {
         let client = reqwest::Client::new();
         let headers = reqwest::header::HeaderMap::new();
         // Use an invalid URL to avoid depending on network.
-        let res = fetch_lookaside_http_signatures(
-            &client,
-            "not-a-url",
-            "repo/name",
-            &digest,
-            &headers,
-        )
-        .await;
+        let res =
+            fetch_lookaside_http_signatures(&client, "not-a-url", "repo/name", &digest, &headers)
+                .await;
         assert!(res.is_err());
     });
 }

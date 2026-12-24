@@ -26,23 +26,15 @@ pub async fn verify_source_policy(global: &GlobalArgs, source: &OpenedSource) ->
         .manifest()
         .await
         .map_err(|e| CliError::with_exit(e.to_string(), e.exit_code() as u8))?;
-    let raw_signatures = source
-        .source
-        .signatures(None)
-        .await
-        .unwrap_or_default();
+    let raw_signatures = source.source.signatures(None).await.unwrap_or_default();
     let signatures: Vec<ImageSignature> = raw_signatures
         .into_iter()
-        .map(|blob| {
-            ImageSignature::from_blob(&blob).unwrap_or(ImageSignature::SimpleSigning(blob))
-        })
+        .map(|blob| ImageSignature::from_blob(&blob).unwrap_or(ImageSignature::SimpleSigning(blob)))
         .collect();
 
     let mut info = match source.reference.spec() {
         ReferenceSpec::Docker(docker) => {
-            let reference = docker
-                .name_with_tag()
-                .unwrap_or_else(|| docker.name());
+            let reference = docker.name_with_tag().unwrap_or_else(|| docker.name());
             ImageInfo::docker(&reference, manifest.bytes.clone())
                 .map_err(|e| CliError::new(format!("Source image rejected: {e}")))?
         }
@@ -65,20 +57,14 @@ pub async fn verify_source_policy(global: &GlobalArgs, source: &OpenedSource) ->
             "docker-archive",
             path.to_string_lossy().to_string(),
             Vec::new(),
-            source
-                .reference
-                .docker_reference()
-                .map(|d| d.to_string()),
+            source.reference.docker_reference().map(|d| d.to_string()),
             manifest.bytes.clone(),
         ),
         _ => ImageInfo::new(
             source.reference.transport().as_str(),
             source.reference.original().to_string(),
             Vec::new(),
-            source
-                .reference
-                .docker_reference()
-                .map(|d| d.to_string()),
+            source.reference.docker_reference().map(|d| d.to_string()),
             manifest.bytes.clone(),
         ),
     };

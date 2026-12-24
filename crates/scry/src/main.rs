@@ -60,8 +60,10 @@ async fn run() -> CliResult<()> {
         ));
     }
 
-    if cli.deprecated_tls_verify.is_some() {
-        eprintln!("WARN[0000] '--tls-verify' is deprecated, please set this on the specific subcommand");
+    if cli.global.deprecated_tls_verify.is_some() {
+        eprintln!(
+            "WARN[0000] '--tls-verify' is deprecated, please set this on the specific subcommand"
+        );
     }
 
     let Some(command) = cli.command else {

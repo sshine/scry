@@ -26,3 +26,5 @@ tempfile.workspace = true
 assert_cmd.workspace = true
 predicates.workspace = true
 scry-test-support = { path = "../scry-test-support" }
+openssl.workspace = true
+base64.workspace = true

@@ -20,9 +20,7 @@ use pgp::types::{KeyDetails, Password, VerifyingKey};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-use super::{
-    SigningError, compute_digest, digest_matches, is_valid_digest,
-};
+use super::{SigningError, compute_digest, digest_matches, is_valid_digest};
 use crate::policy::DockerReference;
 
 pub const ATOMIC_SIGNATURE_TYPE: &str = "atomic container signature";
@@ -90,8 +88,7 @@ impl UntrustedSignatureInfo {
             timestamp: self.untrusted_timestamp.map(format_unix_rfc3339),
             short_key_identifier: &self.untrusted_short_key_identifier,
         };
-        serde_json::to_string_pretty(&out)
-            .map_err(|e| SigningError::Format(e.to_string()))
+        serde_json::to_string_pretty(&out).map_err(|e| SigningError::Format(e.to_string()))
     }
 }
 
@@ -117,7 +114,10 @@ pub fn format_unix_rfc3339(secs: i64) -> String {
 }
 
 impl SignaturePayload {
-    pub fn new(docker_manifest_digest: impl Into<String>, docker_reference: impl Into<String>) -> Self {
+    pub fn new(
+        docker_manifest_digest: impl Into<String>,
+        docker_reference: impl Into<String>,
+    ) -> Self {
         Self {
             docker_manifest_digest: docker_manifest_digest.into(),
             docker_reference: docker_reference.into(),
@@ -198,8 +198,8 @@ pub fn parse_signature_payload(
     data: &[u8],
     expected_type: &str,
 ) -> Result<SignaturePayload, SigningError> {
-    let value: Value = serde_json::from_slice(data)
-        .map_err(|e| SigningError::InvalidSignature(e.to_string()))?;
+    let value: Value =
+        serde_json::from_slice(data).map_err(|e| SigningError::InvalidSignature(e.to_string()))?;
     let root = expect_object(&value, "signature", Some(&["critical", "optional"]))?;
 
     let critical = expect_object(
@@ -241,9 +241,7 @@ pub fn parse_signature_payload(
     let reference = identity
         .get("docker-reference")
         .and_then(Value::as_str)
-        .ok_or_else(|| {
-            SigningError::InvalidSignature("docker-reference must be a string".into())
-        })?
+        .ok_or_else(|| SigningError::InvalidSignature("docker-reference must be a string".into()))?
         .to_string();
 
     let mut creator = None;
@@ -363,9 +361,8 @@ impl KeyRing {
         let pub_kbx = home.join("pubring.kbx");
         let mut loaded_pub = false;
         if pub_gpg.is_file() {
-            let data = std::fs::read(&pub_gpg).map_err(|e| {
-                SigningError::Io(format!("reading {}: {e}", pub_gpg.display()))
-            })?;
+            let data = std::fs::read(&pub_gpg)
+                .map_err(|e| SigningError::Io(format!("reading {}: {e}", pub_gpg.display())))?;
             match Self::from_bytes(&data) {
                 Ok(r) => {
                     for key in r.public_keys {
@@ -384,9 +381,8 @@ impl KeyRing {
             }
         }
         if pub_kbx.is_file() {
-            let data = std::fs::read(&pub_kbx).map_err(|e| {
-                SigningError::Io(format!("reading {}: {e}", pub_kbx.display()))
-            })?;
+            let data = std::fs::read(&pub_kbx)
+                .map_err(|e| SigningError::Io(format!("reading {}: {e}", pub_kbx.display())))?;
             if data.get(8..12) == Some(b"KBXf") {
                 let blocks = extract_keybox_keyblocks(&data)?;
                 for block in blocks {
@@ -486,17 +482,18 @@ impl KeyRing {
             let primary_fp = fingerprint_hex(&key.primary_key);
             let primary_kid = key_id_hex(&key.primary_key);
             let primary_match = matches_key_id(&primary_fp, &primary_kid, &query, raw);
-            let uid_match = key.details.users.iter().any(|u| {
-                u.id.as_str().map(|s| uid_matches(s, raw)).unwrap_or(false)
-            });
+            let uid_match = key
+                .details
+                .users
+                .iter()
+                .any(|u| u.id.as_str().map(|s| uid_matches(s, raw)).unwrap_or(false));
 
             let mut chosen_sub: Option<&pgp::packet::SecretSubkey> = None;
             let mut sub_specific_match = false;
             for sub in &key.secret_subkeys {
                 let sub_fp = fingerprint_hex(&sub.key);
                 let sub_kid = key_id_hex(&sub.key);
-                if matches_key_id(&sub_fp, &sub_kid, &query, raw)
-                    && sub.key.algorithm().can_sign()
+                if matches_key_id(&sub_fp, &sub_kid, &query, raw) && sub.key.algorithm().can_sign()
                 {
                     chosen_sub = Some(&sub.key);
                     sub_specific_match = true;
@@ -513,10 +510,7 @@ impl KeyRing {
                     if !sub.key.algorithm().can_sign() {
                         continue;
                     }
-                    let flagged = sub
-                        .signatures
-                        .iter()
-                        .any(|sig| sig.key_flags().sign());
+                    let flagged = sub.signatures.iter().any(|sig| sig.key_flags().sign());
                     if flagged {
                         chosen_sub = Some(&sub.key);
                         break;
@@ -533,10 +527,10 @@ impl KeyRing {
 }
 
 fn gnupg_home_dir() -> std::path::PathBuf {
-    if let Some(dir) = std::env::var_os("GNUPGHOME") {
-        if !dir.is_empty() {
-            return std::path::PathBuf::from(dir);
-        }
+    if let Some(dir) = std::env::var_os("GNUPGHOME")
+        && !dir.is_empty()
+    {
+        return std::path::PathBuf::from(dir);
     }
     let home = std::env::var_os("HOME").unwrap_or_default();
     std::path::PathBuf::from(home).join(".gnupg")
@@ -553,23 +547,16 @@ fn extract_keybox_keyblocks(data: &[u8]) -> Result<Vec<Vec<u8>>, SigningError> {
     let mut pos = header_len.max(32);
     let mut out = Vec::new();
     while pos + 5 <= data.len() {
-        let blob_len = u32::from_be_bytes([
-            data[pos],
-            data[pos + 1],
-            data[pos + 2],
-            data[pos + 3],
-        ]) as usize;
+        let blob_len =
+            u32::from_be_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]) as usize;
         if blob_len < 16 || pos + blob_len > data.len() {
             break;
         }
         // Blob body: version(1), flags(2), keyblock offset(4), keyblock length(4).
         if pos + 16 <= data.len() {
-            let keyblock_offset = u32::from_be_bytes([
-                data[pos + 8],
-                data[pos + 9],
-                data[pos + 10],
-                data[pos + 11],
-            ]) as usize;
+            let keyblock_offset =
+                u32::from_be_bytes([data[pos + 8], data[pos + 9], data[pos + 10], data[pos + 11]])
+                    as usize;
             let keyblock_len = u32::from_be_bytes([
                 data[pos + 12],
                 data[pos + 13],
@@ -657,8 +644,7 @@ fn strip_gnupg_trust_packets(block: &[u8]) -> Vec<u8> {
                     if pos + 2 > block.len() {
                         return block.to_vec();
                     }
-                    let len =
-                        u16::from_be_bytes([block[pos], block[pos + 1]]) as usize;
+                    let len = u16::from_be_bytes([block[pos], block[pos + 1]]) as usize;
                     pos += 2;
                     len
                 }
@@ -728,12 +714,12 @@ fn matches_key_id(fp_upper: &str, kid_upper: &str, query_hex: &str, raw: &str) -
 }
 
 fn split_uid(uid: &str) -> (Option<&str>, &str) {
-    if let Some(start) = uid.rfind('<') {
-        if let Some(end) = uid[start + 1..].find('>') {
-            let email = &uid[start + 1..start + 1 + end];
-            let name = uid[..start].trim();
-            return (if name.is_empty() { None } else { Some(name) }, email);
-        }
+    if let Some(start) = uid.rfind('<')
+        && let Some(end) = uid[start + 1..].find('>')
+    {
+        let email = &uid[start + 1..start + 1 + end];
+        let name = uid[..start].trim();
+        return (if name.is_empty() { None } else { Some(name) }, email);
     }
     (None, uid.trim())
 }
@@ -750,10 +736,10 @@ fn uid_matches(uid: &str, query: &str) -> bool {
     if email.eq_ignore_ascii_case(q) {
         return true;
     }
-    if let Some(name) = name {
-        if name.eq_ignore_ascii_case(q) {
-            return true;
-        }
+    if let Some(name) = name
+        && name.eq_ignore_ascii_case(q)
+    {
+        return true;
     }
     // GPG's key lookup treats a bare string as a substring pattern as well.
     uid.to_ascii_lowercase().contains(&q.to_ascii_lowercase())
@@ -765,23 +751,18 @@ fn uid_recipient_matches(uid: &str, recipient: &str) -> bool {
     if email == r {
         return true;
     }
-    if let Some(name) = name {
-        if name == r {
-            return true;
-        }
-    }
-    // Be permissive for keys without RFC-5322 style UIDs (e.g. "skopeo testing key").
-    if uid.trim() == r {
+    if let Some(name) = name
+        && name == r
+    {
         return true;
     }
-    false
+    // Be permissive for keys without RFC-5322 style UIDs (e.g. "skopeo testing key").
+    uid.trim() == r
 }
 
 /// Parse an OpenPGP signed message (armored or binary), decompress it, and read
 /// the payload. Returns the parsed message (fully read) and its payload bytes.
-fn read_signed_message(
-    signature: &[u8],
-) -> Result<(Message<'static>, Vec<u8>), SigningError> {
+fn read_signed_message(signature: &[u8]) -> Result<(Message<'static>, Vec<u8>), SigningError> {
     // The message borrows from a reader; keep the input alive via owned Cursor.
     // pgp::Message<'a> can borrow the reader type; we leak nothing: the Cursor is
     // stored inside the Message's reader as Box<dyn DebugBufRead>, which owns it.
@@ -853,24 +834,20 @@ fn verify_message_with_key(msg: &Message<'_>, key: &dyn VerifyingKey) -> bool {
 }
 
 fn key_matches_issuer(fp_hex: &str, kid_hex: &str, meta: &SigMeta) -> bool {
-    if let Some(issuer_fpr) = &meta.issuer_fpr {
-        if issuer_fpr.eq_ignore_ascii_case(fp_hex) {
-            return true;
-        }
+    if let Some(issuer_fpr) = &meta.issuer_fpr
+        && issuer_fpr.eq_ignore_ascii_case(fp_hex)
+    {
+        return true;
     }
-    if let Some(issuer_kid) = &meta.issuer_key_id {
-        if issuer_kid.eq_ignore_ascii_case(kid_hex) {
-            return true;
-        }
+    if let Some(issuer_kid) = &meta.issuer_key_id
+        && issuer_kid.eq_ignore_ascii_case(kid_hex)
+    {
+        return true;
     }
     meta.issuer_fpr.is_none() && meta.issuer_key_id.is_none()
 }
 
-fn try_verify_with_ring(
-    ring: &KeyRing,
-    msg: &Message<'_>,
-    meta: &SigMeta,
-) -> Option<String> {
+fn try_verify_with_ring(ring: &KeyRing, msg: &Message<'_>, meta: &SigMeta) -> Option<String> {
     for key in &ring.public_keys {
         let primary_fp = fingerprint_hex(key);
         let primary_kid = key_id_hex(key);
@@ -978,9 +955,7 @@ pub fn sign_manifest_with_keyring(
     }
     let (secret, chosen_sub) = keyring
         .find_secret_key(key_identity)
-        .ok_or_else(|| {
-            SigningError::KeyNotFound(format!("key {key_identity:?} not found"))
-        })?;
+        .ok_or_else(|| SigningError::KeyNotFound(format!("key {key_identity:?} not found")))?;
     let payload = SignaturePayload::new(manifest_digest(manifest), docker_reference);
     let payload_bytes = payload.to_json_bytes()?;
     sign_payload_with_secret(secret, chosen_sub, &payload_bytes, pass)
@@ -1011,13 +986,12 @@ pub fn verify_manifest_signature_with_keyring(
         verify_signature_against_keyring(signature, keyring, accepted_fingerprints)?;
     let expected = DockerReference::parse_normalized(expected_docker_reference)
         .map_err(|e| SigningError::InvalidSignature(e.to_string()))?;
-    let signed = DockerReference::parse_normalized(&payload.docker_reference)
-        .map_err(|_| {
-            SigningError::InvalidSignature(format!(
-                "Invalid docker reference {:?} in signature",
-                payload.docker_reference
-            ))
-        })?;
+    let signed = DockerReference::parse_normalized(&payload.docker_reference).map_err(|_| {
+        SigningError::InvalidSignature(format!(
+            "Invalid docker reference {:?} in signature",
+            payload.docker_reference
+        ))
+    })?;
     if signed.to_string() != expected.to_string() {
         return Err(SigningError::InvalidSignature(format!(
             "Docker reference {:?} does not match {:?}",
@@ -1066,17 +1040,16 @@ pub fn untrusted_signature_info(signature: &[u8]) -> Result<UntrustedSignatureIn
             "The input is not a signature".into(),
         ));
     }
-    let meta = meta.ok_or_else(|| {
-        SigningError::InvalidSignature("The input is not a signature".into())
-    })?;
+    let meta =
+        meta.ok_or_else(|| SigningError::InvalidSignature("The input is not a signature".into()))?;
     let short = meta
         .issuer_key_id
         .or_else(|| {
-            meta.issuer_fpr.and_then(|fp| {
+            meta.issuer_fpr.map(|fp| {
                 if fp.len() >= 16 {
-                    Some(fp[fp.len() - 16..].to_string())
+                    fp[fp.len() - 16..].to_string()
                 } else {
-                    Some(fp)
+                    fp
                 }
             })
         })
@@ -1139,15 +1112,13 @@ pub fn generate_gpg_keypair(
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
     use super::*;
 
     #[test]
     fn rfc3339_format() {
         assert_eq!(format_unix_rfc3339(0), "1970-01-01T00:00:00+00:00");
-        assert_eq!(
-            format_unix_rfc3339(1458239713),
-            "2016-03-17T18:35:13+00:00"
-        );
+        assert_eq!(format_unix_rfc3339(1458239713), "2016-03-17T18:35:13+00:00");
     }
 
     #[test]

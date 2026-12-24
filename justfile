@@ -38,6 +38,10 @@ doc *args='':
 clean:
     cargo clean
 
+# Run CI checks locally
+ci: fmt-check lint lint-nix test build doc
+    @echo "All CI checks passed!"
+
 # Review snapshot test changes
 snap:
     cargo insta test --review

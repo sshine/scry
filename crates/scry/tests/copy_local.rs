@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 mod common;
 use std::fs;
 use std::path::Path;
@@ -30,13 +32,7 @@ async fn copy_dir_to_oci_layout_and_inspect_roundtrip() {
     let src = format!("dir:{}", src_dir.display());
     let dst = format!("oci:{}:mytag", dst_oci.display());
 
-    let out = run_async(&[
-        "copy",
-        "--insecure-policy",
-        &src,
-        &dst,
-    ])
-    .await;
+    let out = run_async(&["copy", "--insecure-policy", &src, &dst]).await;
     assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
     assert!(stderr(&out).is_empty(), "stderr: {}", stderr(&out));
     assert_eq!(
@@ -89,7 +85,10 @@ async fn copy_oci_to_oci_archive_and_back_to_dir() {
 
     let out = run_async(&["copy", "--insecure-policy", &src, &arc_spec]).await;
     assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
-    assert_eq!(stdout(&out), copy_lines(&image.layers[0].0, &image.config_digest));
+    assert_eq!(
+        stdout(&out),
+        copy_lines(&image.layers[0].0, &image.config_digest)
+    );
 
     // Inspect the OCI archive contents directly.
     let entries = scry_test_support::fixtures::read_tar_files(&archive).unwrap();
@@ -105,11 +104,15 @@ async fn copy_oci_to_oci_archive_and_back_to_dir() {
         "archtag"
     );
     assert_eq!(
-        entries.get(&format!("blobs/sha256/{}", hex(&image.manifest_digest))).unwrap(),
+        entries
+            .get(&format!("blobs/sha256/{}", hex(&image.manifest_digest)))
+            .unwrap(),
         &image.manifest
     );
     assert_eq!(
-        entries.get(&format!("blobs/sha256/{}", hex(&image.layers[0].0))).unwrap(),
+        entries
+            .get(&format!("blobs/sha256/{}", hex(&image.layers[0].0)))
+            .unwrap(),
         &image.layers[0].1
     );
 
@@ -125,7 +128,10 @@ async fn copy_oci_to_oci_archive_and_back_to_dir() {
     ])
     .await;
     assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
-    assert_eq!(fs::read(out_dir.join("manifest.json")).unwrap(), image.manifest);
+    assert_eq!(
+        fs::read(out_dir.join("manifest.json")).unwrap(),
+        image.manifest
+    );
     assert_eq!(
         fs::read_to_string(out_dir.join("version")).unwrap(),
         "Directory Transport Version: 1.1\n"
@@ -153,7 +159,10 @@ async fn copy_dir_to_docker_archive_and_back() {
     let entries = scry_test_support::fixtures::read_tar_files(&archive).unwrap();
     let manifest_items = value(entries.get("manifest.json").unwrap());
     let item = &manifest_items[0];
-    assert_eq!(item["RepoTags"], serde_json::json!(["docker.io/repo/img:v1"]));
+    assert_eq!(
+        item["RepoTags"],
+        serde_json::json!(["docker.io/repo/img:v1"])
+    );
     let config_name = item["Config"].as_str().unwrap().to_string();
     assert!(config_name.ends_with(".json"));
     let config_bytes = entries.get(&config_name).expect("config blob in archive");
@@ -172,7 +181,9 @@ async fn copy_dir_to_docker_archive_and_back() {
     assert_eq!(v["RepoTags"], serde_json::json!([]));
     assert_eq!(v["Layers"], serde_json::json!([uncompressed[0].0]));
 
-    // Copy docker-archive back to a dir: layers are stored uncompressed.
+    // Copy docker-archive back to a dir: the synthesized manifest keeps the
+    // Docker archive layer media type and diffID digest while storing the
+    // uncompressed layer bytes, matching skopeo/containers/image.
     let out_dir = tmp.path().join("out-dir");
     let out = run_async(&[
         "copy",
@@ -189,7 +200,7 @@ async fn copy_dir_to_docker_archive_and_back() {
     );
     assert_eq!(
         out_manifest["layers"][0]["mediaType"],
-        "application/vnd.docker.image.rootfs.diff.tar"
+        "application/vnd.docker.image.rootfs.diff.tar.gzip"
     );
     assert_eq!(out_manifest["layers"][0]["digest"], uncompressed[0].0);
     assert_eq!(
@@ -233,8 +244,13 @@ async fn copy_format_oci_and_v2s2_between_dir_transports() {
         "application/vnd.oci.image.layer.v1.tar+gzip"
     );
     // Layer bytes are preserved; config rootfs is preserved.
-    let config = value(&fs::read(out_oci.join(hex(manifest["config"]["digest"].as_str().unwrap()))).unwrap());
-    assert_eq!(config["rootfs"]["diff_ids"][0], v2s2.uncompressed_layers()[0].0);
+    let config = value(
+        &fs::read(out_oci.join(hex(manifest["config"]["digest"].as_str().unwrap()))).unwrap(),
+    );
+    assert_eq!(
+        config["rootfs"]["diff_ids"][0],
+        v2s2.uncompressed_layers()[0].0
+    );
     assert_eq!(
         fs::read(out_oci.join(hex(manifest["layers"][0]["digest"].as_str().unwrap()))).unwrap(),
         v2s2.layers[0].1
@@ -276,7 +292,11 @@ async fn copy_format_oci_and_v2s2_between_dir_transports() {
     ])
     .await;
     assert_eq!(code(&out), 1);
-    assert!(stderr(&out).contains("unknown format"), "stderr: {}", stderr(&out));
+    assert!(
+        stderr(&out).contains("unknown format"),
+        "stderr: {}",
+        stderr(&out)
+    );
 }
 
 #[tokio::test]
@@ -307,7 +327,12 @@ async fn copy_preserve_digests_stores_raw_v2s2_manifest_in_oci_layout() {
     );
     assert_eq!(desc["digest"], image.manifest_digest);
     assert_eq!(
-        fs::read(keep_dir.join("blobs/sha256").join(hex(&image.manifest_digest))).unwrap(),
+        fs::read(
+            keep_dir
+                .join("blobs/sha256")
+                .join(hex(&image.manifest_digest))
+        )
+        .unwrap(),
         image.manifest
     );
     let raw = run_async(&["inspect", "--raw", "--insecure-policy", &keep_spec]).await;
@@ -378,7 +403,10 @@ async fn copy_digestfile_contains_manifest_digest_without_newline() {
     assert!(!digest.ends_with('\n'));
     let index = read_manifest(&oci_dir.join("index.json"));
     assert_eq!(index["manifests"][0]["digest"], digest);
-    assert_eq!(sha256_digest(&fs::read(oci_dir.join("blobs/sha256").join(hex(&digest))).unwrap()), digest);
+    assert_eq!(
+        sha256_digest(&fs::read(oci_dir.join("blobs/sha256").join(hex(&digest))).unwrap()),
+        digest
+    );
 }
 
 #[tokio::test]
@@ -411,8 +439,13 @@ async fn copy_dest_compress_format_zstd() {
     assert_eq!(&bytes[..4], &[0x28, 0xb5, 0x2f, 0xfd], "zstd magic");
     assert_ne!(digest, image.layers[0].0);
     // Config rootfs diff_id remains the uncompressed digest.
-    let config = value(&fs::read(out_dir.join(hex(manifest["config"]["digest"].as_str().unwrap()))).unwrap());
-    assert_eq!(config["rootfs"]["diff_ids"][0], image.uncompressed_layers()[0].0);
+    let config = value(
+        &fs::read(out_dir.join(hex(manifest["config"]["digest"].as_str().unwrap()))).unwrap(),
+    );
+    assert_eq!(
+        config["rootfs"]["diff_ids"][0],
+        image.uncompressed_layers()[0].0
+    );
 }
 
 #[tokio::test]
@@ -433,10 +466,7 @@ async fn copy_dest_decompress_to_dir() {
     assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
     let manifest = read_manifest(&out_dir.join("manifest.json"));
     let layer = &manifest["layers"][0];
-    assert_eq!(
-        layer["mediaType"],
-        "application/vnd.oci.image.layer.v1.tar"
-    );
+    assert_eq!(layer["mediaType"], "application/vnd.oci.image.layer.v1.tar");
     let uncompressed = image.uncompressed_layers();
     assert_eq!(layer["digest"], uncompressed[0].0);
     assert_eq!(layer["size"], uncompressed[0].1.len() as i64);

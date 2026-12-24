@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 mod common;
 use common::{assert_success, code, run_async, stderr, stdout};
 
@@ -6,7 +8,10 @@ async fn version_flags() {
     for flag in ["--version", "-v"] {
         let out = run_async(&[flag]).await;
         assert_success(&out);
-        assert_eq!(stdout(&out), format!("scry version {}\n", env!("CARGO_PKG_VERSION")));
+        assert_eq!(
+            stdout(&out),
+            format!("scry version {}\n", env!("CARGO_PKG_VERSION"))
+        );
         assert!(stderr(&out).is_empty());
     }
 }
@@ -29,7 +34,10 @@ async fn root_help_lists_commands_and_global_flags() {
         "standalone-verify",
         "sync",
     ] {
-        assert!(help.contains(command), "root help missing command {command}:\n{help}");
+        assert!(
+            help.contains(command),
+            "root help missing command {command}:\n{help}"
+        );
     }
     for flag in [
         "--command-timeout",
@@ -46,7 +54,10 @@ async fn root_help_lists_commands_and_global_flags() {
         "--user-agent-prefix",
         "--version",
     ] {
-        assert!(help.contains(flag), "root help missing flag {flag}:\n{help}");
+        assert!(
+            help.contains(flag),
+            "root help missing flag {flag}:\n{help}"
+        );
     }
 }
 
@@ -67,7 +78,10 @@ async fn no_command_is_an_error_with_guidance() {
         err.contains("missing command 'scry COMMAND'"),
         "stderr: {err}"
     );
-    assert!(err.contains("Try 'scry --help' for more information"), "stderr: {err}");
+    assert!(
+        err.contains("Try 'scry --help' for more information"),
+        "stderr: {err}"
+    );
 }
 
 #[tokio::test]
@@ -120,7 +134,10 @@ async fn inspect_help_lists_expected_flags() {
         "--retry-times",
         "--override-arch",
     ] {
-        assert!(help.contains(flag), "inspect --help missing {flag}:\n{help}");
+        assert!(
+            help.contains(flag),
+            "inspect --help missing {flag}:\n{help}"
+        );
     }
 }
 
@@ -129,11 +146,27 @@ async fn other_command_help_flags() {
     for (command, flags) in [
         (
             "list-tags",
-            vec!["--authfile", "--creds", "--no-creds", "--registry-token", "--tls-verify", "--retry-times"],
+            vec![
+                "--authfile",
+                "--creds",
+                "--no-creds",
+                "--registry-token",
+                "--tls-verify",
+                "--retry-times",
+            ],
         ),
         (
             "login",
-            vec!["--authfile", "--compat-auth-file", "--get-login", "--password", "--password-stdin", "--username", "--tls-verify", "--verbose"],
+            vec![
+                "--authfile",
+                "--compat-auth-file",
+                "--get-login",
+                "--password",
+                "--password-stdin",
+                "--username",
+                "--tls-verify",
+                "--verbose",
+            ],
         ),
         (
             "logout",
@@ -143,10 +176,7 @@ async fn other_command_help_flags() {
             "delete",
             vec!["--authfile", "--creds", "--tls-verify", "--retry-times"],
         ),
-        (
-            "manifest-digest",
-            vec!["--help"],
-        ),
+        ("manifest-digest", vec!["--help"]),
     ] {
         let out = run_async(&[command, "--help"]).await;
         assert_success(&out);
@@ -156,7 +186,10 @@ async fn other_command_help_flags() {
             "{command} --help should mention itself:\n{help}"
         );
         for flag in flags {
-            assert!(help.contains(flag), "{command} --help missing {flag}:\n{help}");
+            assert!(
+                help.contains(flag),
+                "{command} --help missing {flag}:\n{help}"
+            );
         }
     }
 }
@@ -166,17 +199,40 @@ async fn wrong_arity_errors_and_prints_command_help_to_stderr() {
     for (args, expected_error) in [
         (vec!["copy"], "exactly two arguments expected"),
         (vec!["copy", "dir:/tmp/a"], "exactly two arguments expected"),
-        (vec!["copy", "a", "b", "c"], "exactly two arguments expected"),
+        (
+            vec!["copy", "a", "b", "c"],
+            "exactly two arguments expected",
+        ),
         (vec!["inspect"], "exactly one argument expected"),
         (vec!["inspect", "a", "b"], "exactly one argument expected"),
         (vec!["delete"], "exactly one argument expected"),
         (vec!["delete", "a", "b"], "exactly one argument expected"),
-        (vec!["list-tags"], "exactly one non-option argument expected"),
-        (vec!["list-tags", "a", "b"], "exactly one non-option argument expected"),
+        (
+            vec!["list-tags"],
+            "exactly one non-option argument expected",
+        ),
+        (
+            vec!["list-tags", "a", "b"],
+            "exactly one non-option argument expected",
+        ),
+        (vec!["sync"], "exactly two arguments expected"),
+        (
+            vec!["sync", "a", "b", "c"],
+            "exactly two arguments expected",
+        ),
+        (vec!["layers"], "at least one argument expected"),
+        (
+            vec!["generate-sigstore-key", "extra"],
+            "no arguments expected",
+        ),
     ] {
         let out = run_async(&args).await;
         assert_eq!(code(&out), 1, "args={args:?}");
-        assert!(stdout(&out).is_empty(), "stdout should be empty for {args:?}: {}", stdout(&out));
+        assert!(
+            stdout(&out).is_empty(),
+            "stdout should be empty for {args:?}: {}",
+            stdout(&out)
+        );
         let err = stderr(&out);
         assert!(
             err.contains(expected_error),
@@ -185,6 +241,31 @@ async fn wrong_arity_errors_and_prints_command_help_to_stderr() {
         assert!(
             err.contains("Usage:") && err.contains("Options:"),
             "expected command help on stderr for {args:?}: {err}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn login_and_logout_arity_errors_include_help() {
+    for (args, expected) in [
+        (
+            vec!["login", "a", "b"],
+            "login accepts only one registry to log in to",
+        ),
+        (vec!["login"], "please provide a registry to log in to"),
+        (
+            vec!["logout", "a", "b"],
+            "logout accepts only one registry to log out from",
+        ),
+        (vec!["logout"], "please provide a registry to log out from"),
+    ] {
+        let out = run_async(&args).await;
+        assert_eq!(code(&out), 1, "args={args:?}");
+        let err = stderr(&out);
+        assert!(err.contains(expected), "args={args:?} stderr: {err}");
+        assert!(
+            err.contains("Usage:") && err.contains("Options:"),
+            "args={args:?} should print command help on stderr: {err}"
         );
     }
 }

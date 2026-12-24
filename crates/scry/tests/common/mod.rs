@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 //! Shared helpers for `scry` CLI contract tests.
 #![allow(dead_code)]
 
@@ -49,11 +51,10 @@ pub async fn run_async(args: &[&str]) -> Output {
     let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
     tokio::task::spawn_blocking(move || {
         let home = tempfile::tempdir().expect("temp home");
-        let output = scry_cmd_with_home(home.path())
+        scry_cmd_with_home(home.path())
             .args(&args)
             .output()
-            .expect("run scry");
-        output
+            .expect("run scry")
     })
     .await
     .expect("join scry invocation")
@@ -145,6 +146,22 @@ pub async fn run_async_stdin(args: &[&str], stdin_data: &str) -> Output {
             stdin.write_all(input.as_bytes()).expect("write stdin");
         }
         child.wait_with_output().expect("wait scry")
+    })
+    .await
+    .expect("join scry invocation")
+}
+
+/// Run the CLI from an async test with a specific working directory.
+pub async fn run_async_in_dir(dir: &Path, args: &[&str]) -> Output {
+    let dir = dir.to_path_buf();
+    let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+    tokio::task::spawn_blocking(move || {
+        let home = tempfile::tempdir().expect("temp home");
+        scry_cmd_with_home(home.path())
+            .current_dir(&dir)
+            .args(&args)
+            .output()
+            .expect("run scry")
     })
     .await
     .expect("join scry invocation")

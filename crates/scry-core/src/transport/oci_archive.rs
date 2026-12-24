@@ -17,14 +17,14 @@ use async_trait::async_trait;
 use crate::digest::Digest;
 use crate::error::{Error, Result};
 use crate::manifest::{
-    ANNOTATION_REF_NAME, Descriptor, ImageIndex, OCI_INDEX_MEDIA_TYPE, OCI_MANIFEST_MEDIA_TYPE,
-    RawManifest,
+    ANNOTATION_REF_NAME, DOCKER_V1_SIGNED_MANIFEST_MEDIA_TYPE, Descriptor, ImageIndex,
+    ManifestKind, OCI_INDEX_MEDIA_TYPE, OCI_MANIFEST_MEDIA_TYPE, RawManifest,
 };
 use crate::reference::{ImageReference, ReferenceSpec};
 
 use super::oci::{
-    add_manifest_descriptor, blob_rel_path, ensure_oci_manifest, index_to_bytes, read_index_bytes,
-    select_descriptor,
+    add_manifest_descriptor, blob_rel_path, ensure_oci_manifest, index_to_bytes,
+    manifest_from_stored_bytes, read_index_bytes, select_descriptor,
 };
 use super::{DesiredCompression, ImageDestination, ImageSource, SystemContext, verify_blob_digest};
 
@@ -80,13 +80,30 @@ fn entry_blob_path(digest: &Digest) -> String {
     blob_rel_path(digest).to_string_lossy().replace('\\', "/")
 }
 
-fn read_entry_blob(entries: &BTreeMap<String, Vec<u8>>, digest: &Digest) -> Result<Vec<u8>> {
+fn read_entry_raw_blob(entries: &BTreeMap<String, Vec<u8>>, digest: &Digest) -> Result<Vec<u8>> {
     let key = entry_blob_path(digest);
-    let data = entries
+    entries
         .get(&key)
-        .ok_or_else(|| Error::BlobNotFound(format!("blob {digest} not found in OCI archive")))?;
-    verify_blob_digest(digest, data)?;
-    Ok(data.clone())
+        .cloned()
+        .ok_or_else(|| Error::BlobNotFound(format!("blob {digest} not found in OCI archive")))
+}
+
+fn read_entry_blob(entries: &BTreeMap<String, Vec<u8>>, digest: &Digest) -> Result<Vec<u8>> {
+    let data = read_entry_raw_blob(entries, digest)?;
+    verify_blob_digest(digest, &data)?;
+    Ok(data)
+}
+
+fn read_entry_manifest_blob(
+    entries: &BTreeMap<String, Vec<u8>>,
+    digest: &Digest,
+    media_type: Option<&str>,
+) -> Result<Vec<u8>> {
+    if media_type == Some(DOCKER_V1_SIGNED_MANIFEST_MEDIA_TYPE) {
+        read_entry_raw_blob(entries, digest)
+    } else {
+        read_entry_blob(entries, digest)
+    }
 }
 
 /// Source for `oci-archive:<path>[:<tag>]`.
@@ -126,8 +143,16 @@ impl ImageSource for OciArchiveSource {
     }
 
     async fn manifest(&self) -> Result<RawManifest> {
-        let bytes = read_entry_blob(&self.entries, &self.descriptor.digest)?;
-        RawManifest::new(bytes, Some(&self.descriptor.media_type))
+        let bytes = read_entry_manifest_blob(
+            &self.entries,
+            &self.descriptor.digest,
+            Some(&self.descriptor.media_type),
+        )?;
+        manifest_from_stored_bytes(
+            bytes,
+            &self.descriptor.digest,
+            Some(&self.descriptor.media_type),
+        )
     }
 
     async fn manifest_instance(&self, digest: &Digest) -> Result<RawManifest> {
@@ -137,8 +162,8 @@ impl ImageSource for OciArchiveSource {
             .iter()
             .find(|d| &d.digest == digest)
             .map(|d| d.media_type.clone());
-        let bytes = read_entry_blob(&self.entries, digest)?;
-        RawManifest::new(bytes, media_type.as_deref())
+        let bytes = read_entry_manifest_blob(&self.entries, digest, media_type.as_deref())?;
+        manifest_from_stored_bytes(bytes, digest, media_type.as_deref())
     }
 
     async fn blob(&self, digest: &Digest) -> Result<Vec<u8>> {
@@ -289,7 +314,11 @@ impl ImageDestination for OciArchiveDestination {
     }
 
     async fn put_manifest(&mut self, manifest: &RawManifest) -> Result<()> {
-        let manifest = if self.preserve_digests {
+        let manifest = if self.preserve_digests
+            || matches!(
+                manifest.kind(),
+                ManifestKind::DockerV1 | ManifestKind::DockerV1Signed
+            ) {
             manifest.clone()
         } else {
             ensure_oci_manifest(manifest)?
@@ -328,12 +357,25 @@ impl ImageDestination for OciArchiveDestination {
         digest: &Digest,
         manifest: &RawManifest,
     ) -> Result<()> {
-        let manifest = if self.preserve_digests {
+        let manifest = if self.preserve_digests
+            || matches!(
+                manifest.kind(),
+                ManifestKind::DockerV1 | ManifestKind::DockerV1Signed
+            ) {
             manifest.clone()
         } else {
             ensure_oci_manifest(manifest)?
         };
-        digest.verify(&manifest.bytes)?;
+        if manifest.kind() == ManifestKind::DockerV1Signed {
+            let actual = manifest.digest()?;
+            if &actual != digest {
+                return Err(Error::Other(format!(
+                    "digest mismatch: expected {digest}, got {actual}"
+                )));
+            }
+        } else {
+            digest.verify(&manifest.bytes)?;
+        }
         self.blobs.insert(digest.clone(), manifest.bytes.clone());
         Ok(())
     }

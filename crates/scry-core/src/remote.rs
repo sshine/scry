@@ -108,12 +108,9 @@ impl RemoteSource {
     }
 
     async fn fetch_sigstore_attachments(&self, digest: &Digest) -> Result<Vec<Vec<u8>>> {
-        let Some(manifest) = get_sigstore_attachment_manifest(
-            &self.client,
-            &self.registry_ref.repository,
-            digest,
-        )
-        .await?
+        let Some(manifest) =
+            get_sigstore_attachment_manifest(&self.client, &self.registry_ref.repository, digest)
+                .await?
         else {
             return Ok(Vec::new());
         };
@@ -121,10 +118,7 @@ impl RemoteSource {
         for layer in manifest.layers {
             let payload = self
                 .client
-                .get_blob_verified(
-                    &self.registry_ref.repository,
-                    &layer.digest.to_string(),
-                )
+                .get_blob_verified(&self.registry_ref.repository, &layer.digest.to_string())
                 .await
                 .map_err(|e| map_registry_error(e, "reading sigstore attachment blob"))?;
             let sig = SigstoreSignature {
@@ -198,10 +192,7 @@ fn write_lookaside_bytes(url: &str, bytes: &[u8]) -> Result<()> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(
-                &path,
-                std::fs::Permissions::from_mode(0o644),
-            );
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644));
         }
         return Ok(());
     }
@@ -245,8 +236,8 @@ async fn get_sigstore_attachment_manifest(
     repository: &str,
     digest: &Digest,
 ) -> Result<Option<ImageManifest>> {
-    let tag = sigstore_attachment_tag(&digest.to_string())
-        .map_err(|e| Error::Other(e.to_string()))?;
+    let tag =
+        sigstore_attachment_tag(&digest.to_string()).map_err(|e| Error::Other(e.to_string()))?;
     let response = match client.get_manifest(repository, &tag, &[]).await {
         Ok(response) => response,
         Err(err) if err.is_not_found() || err.status_code() == Some(404) => {
@@ -270,11 +261,8 @@ async fn get_sigstore_attachment_manifest(
             response.content_type
         )));
     }
-    let manifest: ImageManifest = serde_json::from_slice(&response.bytes).map_err(|e| {
-        Error::Other(format!(
-            "parsing manifest {repository}:{tag}: {e}"
-        ))
-    })?;
+    let manifest: ImageManifest = serde_json::from_slice(&response.bytes)
+        .map_err(|e| Error::Other(format!("parsing manifest {repository}:{tag}: {e}")))?;
     Ok(Some(manifest))
 }
 
@@ -326,13 +314,10 @@ impl ImageSource for RemoteSource {
         if let Ok(mut cached) = self.manifest_digest.lock() {
             *cached = Some(digest);
         }
-        RawManifest::new(
-            response.bytes,
-            response
-                .content_type
-                .as_deref()
-                .or(response.digest.as_deref()),
-        )
+        let content_type = response.content_type.as_deref();
+        let raw = RawManifest::new(response.bytes, content_type)?;
+        crate::transport::validate_manifest_media_type(&raw, content_type)?;
+        Ok(raw)
     }
 
     async fn manifest_instance(&self, digest: &Digest) -> Result<RawManifest> {
@@ -345,7 +330,9 @@ impl ImageSource for RemoteSource {
             )
             .await
             .map_err(|e| map_registry_error(e, "retrieving manifest instance"))?;
-        RawManifest::new(response.bytes, response.content_type.as_deref())
+        let raw = RawManifest::new(response.bytes, response.content_type.as_deref())?;
+        crate::transport::validate_manifest_media_type(&raw, response.content_type.as_deref())?;
+        Ok(raw)
     }
 
     async fn blob(&self, digest: &Digest) -> Result<Vec<u8>> {
@@ -393,10 +380,7 @@ impl ImageSource for RemoteSource {
                     .into(),
             ));
         }
-        if self
-            .registries_d
-            .use_sigstore_attachments(&image_ref)
-        {
+        if self.registries_d.use_sigstore_attachments(&image_ref) {
             signatures.extend(self.fetch_sigstore_attachments(&digest).await?);
         }
         Ok(signatures)
@@ -464,18 +448,10 @@ impl RemoteDestination {
         }
     }
 
-    async fn put_blob_bytes_as_oci(
-        &self,
-        contents: &[u8],
-        media_type: &str,
-    ) -> Result<Descriptor> {
+    async fn put_blob_bytes_as_oci(&self, contents: &[u8], media_type: &str) -> Result<Descriptor> {
         let digest = Digest::from_bytes(contents);
         self.client
-            .push_blob(
-                &self.registry_ref.repository,
-                &digest.to_string(),
-                contents,
-            )
+            .push_blob(&self.registry_ref.repository, &digest.to_string(), contents)
             .await
             .map_err(|e| map_registry_error(e, "uploading sigstore attachment blob"))?;
         Ok(Descriptor::new(media_type, digest, contents.len() as i64))
@@ -510,9 +486,7 @@ impl RemoteDestination {
                         &manifest.config.digest.to_string(),
                     )
                     .await
-                    .map_err(|e| {
-                        map_registry_error(e, "fetching sigstore attachment config")
-                    })?;
+                    .map_err(|e| map_registry_error(e, "fetching sigstore attachment config"))?;
                 let config_value: Value = serde_json::from_slice(&config_blob).map_err(|e| {
                     Error::Other(format!(
                         "parsing sigstore attachment config {} in {}: {e}",
@@ -549,8 +523,7 @@ impl RemoteDestination {
                 Some(sig.untrusted_annotations.clone())
             };
             oci_manifest.layers.push(descriptor);
-            ensure_config_rootfs_diff_ids(&mut config_value)?
-                .push(Value::String(digest_string));
+            ensure_config_rootfs_diff_ids(&mut config_value)?.push(Value::String(digest_string));
         }
 
         let config_blob = serde_json::to_vec(&config_value)?;
@@ -681,9 +654,7 @@ impl ImageDestination for RemoteDestination {
                         )));
                     }
                     Err(err) => {
-                        return Err(Error::Other(format!(
-                            "parsing sigstore signature: {err}"
-                        )));
+                        return Err(Error::Other(format!("parsing sigstore signature: {err}")));
                     }
                 }
             } else {

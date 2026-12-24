@@ -8,15 +8,16 @@ use crate::compression::{self, CompressionAlgorithm};
 use crate::digest::Digest;
 use crate::encryption::{self, DecryptConfig, EncryptConfig};
 use crate::error::{Error, Result};
-use crate::signing::{self, ImageSignature, SigstoreSigner};
 use crate::manifest::{
-    DOCKER_V2_FOREIGN_LAYER_GZIP_MEDIA_TYPE, DOCKER_V2_FOREIGN_LAYER_MEDIA_TYPE,
-    DOCKER_V2_LAYER_GZIP_MEDIA_TYPE, DOCKER_V2_LAYER_UNCOMPRESSED_MEDIA_TYPE,
-    DOCKER_V2_LAYER_ZSTD_MEDIA_TYPE, DOCKER_V2_LIST_MEDIA_TYPE, DOCKER_V2_MANIFEST_MEDIA_TYPE,
-    Descriptor, ManifestKind, OCI_INDEX_MEDIA_TYPE, OCI_LAYER_GZIP_MEDIA_TYPE,
-    OCI_LAYER_TAR_MEDIA_TYPE, OCI_LAYER_ZSTD_MEDIA_TYPE, OCI_MANIFEST_MEDIA_TYPE, Platform,
-    RawManifest, convert_config_media_type,
+    DOCKER_V1_SIGNED_MANIFEST_MEDIA_TYPE, DOCKER_V2_FOREIGN_LAYER_GZIP_MEDIA_TYPE,
+    DOCKER_V2_FOREIGN_LAYER_MEDIA_TYPE, DOCKER_V2_LAYER_GZIP_MEDIA_TYPE,
+    DOCKER_V2_LAYER_UNCOMPRESSED_MEDIA_TYPE, DOCKER_V2_LAYER_ZSTD_MEDIA_TYPE,
+    DOCKER_V2_LIST_MEDIA_TYPE, DOCKER_V2_MANIFEST_MEDIA_TYPE, Descriptor, ManifestKind,
+    OCI_INDEX_MEDIA_TYPE, OCI_LAYER_GZIP_MEDIA_TYPE, OCI_LAYER_TAR_MEDIA_TYPE,
+    OCI_LAYER_ZSTD_MEDIA_TYPE, OCI_MANIFEST_MEDIA_TYPE, Platform, RawManifest,
+    convert_config_media_type,
 };
+use crate::signing::{self, ImageSignature, SigstoreSigner};
 use crate::transport::{DesiredCompression, ImageDestination, ImageSource};
 
 /// How to treat a source manifest list/index.
@@ -133,17 +134,12 @@ pub async fn copy_image(
     }
     let raw = source.manifest().await?;
     let source_kind = raw.kind();
-    if matches!(
+    let result = if matches!(
         source_kind,
         ManifestKind::DockerV1 | ManifestKind::DockerV1Signed
     ) {
-        return Err(Error::UnsupportedManifestType(format!(
-            "Docker schema 1 manifests ({}) are not yet supported",
-            raw.media_type
-        )));
-    }
-
-    let result = if raw.is_index() {
+        copy_schema1_source(source, dest, &raw, options, &mut messages).await?
+    } else if raw.is_index() {
         copy_index(source, dest, &raw, options, &mut messages).await?
     } else {
         copy_single(source, dest, &raw, options, &mut messages, None).await?
@@ -187,9 +183,12 @@ fn choose_manifest_type(
                 }
             }
             "v2s1" => {
-                return Err(Error::UnsupportedManifestType(
-                    "v2s1 manifest conversion is not supported".into(),
-                ));
+                if is_index {
+                    return Err(Error::UnsupportedManifestType(
+                        "cannot convert a manifest list to Docker schema 1".into(),
+                    ));
+                }
+                DOCKER_V1_SIGNED_MANIFEST_MEDIA_TYPE
             }
             other => {
                 return Err(Error::Other(format!(
@@ -242,19 +241,33 @@ async fn copy_single(
         dest.supported_manifest_types(),
         options,
     )?;
+    if target_type == DOCKER_V1_SIGNED_MANIFEST_MEDIA_TYPE {
+        return copy_single_schema1(
+            source,
+            dest,
+            raw,
+            &manifest,
+            options,
+            messages,
+            instance_digest,
+        )
+        .await;
+    }
     let encrypt_config = if options.crypto.encryption_keys.is_empty() {
         None
     } else {
-        Some(EncryptConfig::from_key_specs(&options.crypto.encryption_keys).map_err(|e| {
-            Error::Other(format!("invalid encryption keys: {e}"))
-        })?)
+        Some(
+            EncryptConfig::from_key_specs(&options.crypto.encryption_keys)
+                .map_err(|e| Error::Other(format!("invalid encryption keys: {e}")))?,
+        )
     };
     let decrypt_config = if options.crypto.decrypt_keys.is_empty() {
         None
     } else {
-        Some(DecryptConfig::from_key_specs(&options.crypto.decrypt_keys).map_err(|e| {
-            Error::Other(format!("invalid decryption keys: {e}"))
-        })?)
+        Some(
+            DecryptConfig::from_key_specs(&options.crypto.decrypt_keys)
+                .map_err(|e| Error::Other(format!("invalid decryption keys: {e}")))?,
+        )
     };
     let has_encrypted_source = manifest
         .layers
@@ -265,7 +278,9 @@ async fn copy_single(
         && target_type != OCI_MANIFEST_MEDIA_TYPE
     {
         if options.format.as_deref() == Some("v2s2")
-            || !dest.supported_manifest_types().contains(&OCI_MANIFEST_MEDIA_TYPE)
+            || !dest
+                .supported_manifest_types()
+                .contains(&OCI_MANIFEST_MEDIA_TYPE)
         {
             return Err(Error::Other(format!(
                 "encryption required but the destination only supports MIME types [{}], none of which support encryption",
@@ -321,8 +336,11 @@ async fn copy_single(
         source_config
     };
     let config_digest = Digest::from_bytes(&config);
-    let mut config_descriptor =
-        Descriptor::new(manifest.config.media_type.clone(), config_digest, config.len() as i64);
+    let mut config_descriptor = Descriptor::new(
+        manifest.config.media_type.clone(),
+        config_digest,
+        config.len() as i64,
+    );
     config_descriptor.urls = manifest.config.urls.clone();
     config_descriptor.annotations = manifest.config.annotations.clone();
     config_descriptor.extra = manifest.config.extra.clone();
@@ -334,7 +352,9 @@ async fn copy_single(
         let is_foreign = layer.urls.as_ref().is_some_and(|u| !u.is_empty())
             || layer.media_type.contains("nondistributable")
             || layer.media_type.contains("foreign");
-        if is_foreign && !options.download_foreign_layers && dest.accepts_layer_media_type(&layer.media_type)
+        if is_foreign
+            && !options.download_foreign_layers
+            && dest.accepts_layer_media_type(&layer.media_type)
         {
             // Keep the descriptor as-is and do not upload the foreign blob.
             let mut keep = layer.clone();
@@ -358,10 +378,8 @@ async fn copy_single(
                 } else {
                     Some(plain_annotations)
                 };
-                effective_layer.media_type =
-                    encryption::decrypt_media_type(&layer.media_type).map_err(|e| {
-                        Error::Other(format!("decrypting blob {}: {e}", layer.digest))
-                    })?;
+                effective_layer.media_type = encryption::decrypt_media_type(&layer.media_type)
+                    .map_err(|e| Error::Other(format!("decrypting blob {}: {e}", layer.digest)))?;
             } else {
                 // Keep an encrypted layer untouched (the manifest type above
                 // was forced to OCI so it stays valid).
@@ -401,9 +419,8 @@ async fn copy_single(
                 .map_err(|e| Error::Other(format!("encrypting blob {}: {e}", layer.digest)))?;
             let enc_desc = encryption::encrypted_descriptor(&plain_desc, &encrypted)
                 .map_err(|e| Error::Other(format!("encrypting blob {}: {e}", layer.digest)))?;
-            let final_digest = Digest::parse(&enc_desc.digest).map_err(|e| {
-                Error::Other(format!("encrypting blob {}: {e}", layer.digest))
-            })?;
+            let final_digest = Digest::parse(&enc_desc.digest)
+                .map_err(|e| Error::Other(format!("encrypting blob {}: {e}", layer.digest)))?;
             if options.preserve_digests && final_digest != layer.digest {
                 return Err(Error::Other(
                     "Instructed to preserve digests, but layer digest would change".into(),
@@ -434,7 +451,8 @@ async fn copy_single(
                 "Instructed to preserve digests, but layer digest would change".into(),
             ));
         }
-        dest.put_blob(&digest, &new_data, Some(&new_media_type)).await?;
+        dest.put_blob(&digest, &new_data, Some(&new_media_type))
+            .await?;
         if !options.quiet {
             layer_messages.push(format!("Copying blob {}", layer.digest));
         }
@@ -487,10 +505,10 @@ async fn copy_single(
     };
 
     let mut all_signatures: Vec<Vec<u8>> = Vec::new();
-    if !options.remove_signatures {
-        if let Ok(sigs) = source.signatures(instance_digest).await {
-            all_signatures.extend(sigs);
-        }
+    if !options.remove_signatures
+        && let Ok(sigs) = source.signatures(instance_digest).await
+    {
+        all_signatures.extend(sigs);
     }
     if signing_requested(&options.signing) {
         all_signatures.extend(create_signatures(
@@ -507,7 +525,8 @@ async fn copy_single(
 
     let digest = final_raw.digest()?;
     if !all_signatures.is_empty() {
-        dest.put_signatures(instance_digest, &all_signatures).await?;
+        dest.put_signatures(instance_digest, &all_signatures)
+            .await?;
         if !options.quiet {
             messages.push("Storing signatures".to_string());
         }
@@ -518,6 +537,368 @@ async fn copy_single(
     Ok(WrittenManifest {
         bytes: final_raw.bytes,
         media_type: final_raw.media_type,
+        digest,
+    })
+}
+
+struct Schema1ConvertedSource<'a> {
+    reference: crate::reference::ImageReference,
+    source: &'a dyn ImageSource,
+    manifest: RawManifest,
+    config_digest: Digest,
+    config_bytes: Vec<u8>,
+}
+
+#[async_trait::async_trait]
+impl ImageSource for Schema1ConvertedSource<'_> {
+    fn reference(&self) -> &crate::reference::ImageReference {
+        &self.reference
+    }
+
+    async fn manifest(&self) -> Result<RawManifest> {
+        Ok(self.manifest.clone())
+    }
+
+    async fn manifest_instance(&self, digest: &Digest) -> Result<RawManifest> {
+        self.source.manifest_instance(digest).await
+    }
+
+    async fn blob(&self, digest: &Digest) -> Result<Vec<u8>> {
+        if digest == &self.config_digest {
+            Ok(self.config_bytes.clone())
+        } else {
+            self.source.blob(digest).await
+        }
+    }
+
+    async fn signatures(&self, instance: Option<&Digest>) -> Result<Vec<Vec<u8>>> {
+        self.source.signatures(instance).await
+    }
+
+    async fn list_tags(&self) -> Result<Vec<String>> {
+        self.source.list_tags().await
+    }
+}
+
+async fn copy_schema1_source(
+    source: &dyn ImageSource,
+    dest: &mut dyn ImageDestination,
+    raw: &RawManifest,
+    options: &CopyOptions,
+    messages: &mut Vec<String>,
+) -> Result<WrittenManifest> {
+    let dest_transport = dest.reference().transport();
+    let preserve_schema1 = options.format.as_deref() == Some("v2s1")
+        || (options.format.is_none() && dest_transport == crate::reference::Transport::Dir)
+        // `--preserve-digests` forbids converting the manifest. Destinations
+        // that can store a schema 1 manifest verbatim keep it even when a
+        // different --format was requested, matching containers/image's
+        // "cannot modify manifest" behavior.
+        || (options.preserve_digests
+            && matches!(
+                dest_transport,
+                crate::reference::Transport::Dir
+                    | crate::reference::Transport::Oci
+                    | crate::reference::Transport::OciArchive
+            ));
+    if preserve_schema1 {
+        let value: serde_json::Value = serde_json::from_slice(&raw.bytes)
+            .map_err(|e| Error::InvalidManifest(format!("invalid schema 1 manifest JSON: {e}")))?;
+        let fs_layers = value
+            .get("fsLayers")
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| Error::InvalidManifest("schema 1 manifest has no fsLayers".into()))?;
+        let mut seen = std::collections::BTreeSet::new();
+        for layer in fs_layers.iter().rev() {
+            let digest_str = layer
+                .get("blobSum")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| {
+                    Error::InvalidManifest("schema 1 fsLayers entry missing blobSum".into())
+                })?;
+            let digest = Digest::parse(digest_str)?;
+            if !seen.insert(digest.clone()) {
+                continue;
+            }
+            let data = match source.blob(&digest).await {
+                Ok(data) => data,
+                Err(_) if digest_str == crate::schema1::GZIPPED_EMPTY_LAYER_DIGEST => {
+                    crate::schema1::GZIPPED_EMPTY_LAYER.to_vec()
+                }
+                Err(error) => return Err(error),
+            };
+            dest.put_blob(
+                &digest,
+                &data,
+                Some("application/vnd.docker.image.rootfs.diff.tar.gzip"),
+            )
+            .await?;
+            if !options.quiet {
+                messages.push(format!("Copying blob {digest}"));
+            }
+        }
+        let mut all_signatures: Vec<Vec<u8>> = Vec::new();
+        if !options.remove_signatures
+            && let Ok(sigs) = source.signatures(None).await
+        {
+            all_signatures.extend(sigs);
+        }
+        if signing_requested(&options.signing) {
+            all_signatures.extend(create_signatures(
+                &raw.bytes,
+                dest.reference(),
+                &options.signing,
+            )?);
+        }
+        dest.put_manifest(raw).await?;
+        if !options.quiet {
+            messages.push("Writing manifest to image destination".to_string());
+        }
+        if !all_signatures.is_empty() {
+            dest.put_signatures(None, &all_signatures).await?;
+            if !options.quiet {
+                messages.push("Storing signatures".to_string());
+            }
+        }
+        let digest = raw.digest()?;
+        return Ok(WrittenManifest {
+            bytes: raw.bytes.clone(),
+            media_type: raw.media_type.clone(),
+            digest,
+        });
+    }
+
+    // Convert schema1 -> schema2 (computing DiffIDs) and use the normal copy
+    // engine so format conversion, compression and policy all apply.
+    if options.preserve_digests {
+        return Err(Error::Other(
+            "Instructed to preserve digests, but the schema 1 manifest would have to be converted"
+                .into(),
+        ));
+    }
+    let value: serde_json::Value = serde_json::from_slice(&raw.bytes)
+        .map_err(|e| Error::InvalidManifest(format!("invalid schema 1 manifest JSON: {e}")))?;
+    let fs_layers = value
+        .get("fsLayers")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| Error::InvalidManifest("schema 1 manifest has no fsLayers".into()))?;
+    let mut blobs = BTreeMap::new();
+    for layer in fs_layers {
+        let digest_str = layer
+            .get("blobSum")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| {
+                Error::InvalidManifest("schema 1 fsLayers entry missing blobSum".into())
+            })?;
+        if !blobs.contains_key(digest_str) {
+            let digest = Digest::parse(digest_str)?;
+            let data = match source.blob(&digest).await {
+                Ok(data) => data,
+                Err(_) if digest_str == crate::schema1::GZIPPED_EMPTY_LAYER_DIGEST => {
+                    crate::schema1::GZIPPED_EMPTY_LAYER.to_vec()
+                }
+                Err(error) => return Err(error),
+            };
+            blobs.insert(digest_str.to_string(), data);
+        }
+    }
+    let history = value
+        .get("history")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| Error::InvalidManifest("schema 1 manifest has no history".into()))?;
+    let is_throwaway = |index: usize| -> bool {
+        history
+            .get(index)
+            .and_then(|h| h.get("v1Compatibility"))
+            .and_then(serde_json::Value::as_str)
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+            .and_then(|v| v.get("throwaway").and_then(serde_json::Value::as_bool))
+            .unwrap_or(false)
+    };
+    let layer_digest = |index: usize| -> Result<&str> {
+        fs_layers[index]
+            .get("blobSum")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| Error::InvalidManifest("schema 1 fsLayers entry missing blobSum".into()))
+    };
+    let (synthetic_manifest, config_bytes) =
+        crate::schema1::convert_from_schema1(&raw.bytes, &blobs)?;
+    let target_type = choose_manifest_type(
+        &synthetic_manifest.media_type,
+        false,
+        dest.supported_manifest_types(),
+        options,
+    )?;
+    let type_changed = target_type != DOCKER_V2_MANIFEST_MEDIA_TYPE;
+    // containers/image copies every schema 1 layer, including `throwaway`
+    // empty layers that the converted schema 2 manifest does not reference.
+    // Preserve that behavior (and its progress output) for byte-for-byte
+    // compatibility with skopeo.
+    let mut uploaded_empty = std::collections::BTreeSet::new();
+    for index in (0..fs_layers.len()).rev() {
+        if !is_throwaway(index) {
+            continue;
+        }
+        let digest_str = layer_digest(index)?;
+        if !uploaded_empty.insert(digest_str.to_string()) {
+            continue;
+        }
+        let data = blobs.get(digest_str).ok_or_else(|| {
+            Error::BlobNotFound(format!("missing schema1 layer blob {digest_str}"))
+        })?;
+        let digest = Digest::parse(digest_str)?;
+        let descriptor =
+            Descriptor::new(DOCKER_V2_LAYER_GZIP_MEDIA_TYPE, digest, data.len() as i64);
+        let (new_data, new_media_type) = transform_layer(
+            data,
+            &descriptor,
+            &target_type,
+            dest,
+            options,
+            0,
+            type_changed,
+        )?;
+        let new_digest = Digest::from_bytes(&new_data);
+        dest.put_blob(&new_digest, &new_data, Some(&new_media_type))
+            .await?;
+    }
+    let config_digest = synthetic_manifest.config_descriptor()?.digest;
+    let wrapper = Schema1ConvertedSource {
+        reference: source.reference().clone(),
+        source,
+        manifest: synthetic_manifest,
+        config_digest,
+        config_bytes,
+    };
+    let raw2 = wrapper.manifest().await?;
+    let messages_start = messages.len();
+    let written = copy_single(&wrapper, dest, &raw2, options, messages, None).await?;
+    if !options.quiet {
+        let tail: Vec<String> = messages[messages_start..].to_vec();
+        let mut reordered = Vec::with_capacity(tail.len() + uploaded_empty.len());
+        let mut tail_index = 0;
+        let mut seen_empty = std::collections::BTreeSet::new();
+        for index in (0..fs_layers.len()).rev() {
+            let digest_str = layer_digest(index)?;
+            if is_throwaway(index) {
+                if uploaded_empty.contains(digest_str) && seen_empty.insert(digest_str.to_string())
+                {
+                    reordered.push(format!("Copying blob {digest_str}"));
+                }
+            } else if tail_index < tail.len() && tail[tail_index].starts_with("Copying blob ") {
+                reordered.push(tail[tail_index].clone());
+                tail_index += 1;
+            }
+        }
+        reordered.extend_from_slice(&tail[tail_index..]);
+        messages.truncate(messages_start);
+        messages.extend(reordered);
+    }
+    Ok(written)
+}
+
+async fn copy_single_schema1(
+    source: &dyn ImageSource,
+    dest: &mut dyn ImageDestination,
+    raw: &RawManifest,
+    manifest: &crate::manifest::ImageManifest,
+    options: &CopyOptions,
+    messages: &mut Vec<String>,
+    instance_digest: Option<&Digest>,
+) -> Result<WrittenManifest> {
+    if options.preserve_digests {
+        return Err(Error::Other(format!(
+            "Instructed to preserve digests, but the manifest would have to be converted from {} to {DOCKER_V1_SIGNED_MANIFEST_MEDIA_TYPE}",
+            raw.media_type
+        )));
+    }
+    let config_bytes = source.blob(&manifest.config.digest).await?;
+    let mut layers = Vec::with_capacity(manifest.layers.len());
+    let mut layer_messages = Vec::new();
+    for (index, layer) in manifest.layers.iter().enumerate() {
+        let data = source.blob(&layer.digest).await?;
+        let (new_data, new_media_type) = transform_layer(
+            &data,
+            layer,
+            DOCKER_V1_SIGNED_MANIFEST_MEDIA_TYPE,
+            dest,
+            options,
+            index,
+            true,
+        )?;
+        if matches!(
+            compression::detect_compression(&new_data),
+            Some(CompressionAlgorithm::Zstd | CompressionAlgorithm::ZstdChunked)
+        ) {
+            return Err(Error::Other(format!(
+                "preparing updated manifest, layer {:?}: zstd compression is not supported in schema1 manifests",
+                layer.digest
+            )));
+        }
+        let digest = Digest::from_bytes(&new_data);
+        dest.put_blob(&digest, &new_data, Some(&new_media_type))
+            .await?;
+        if !options.quiet {
+            layer_messages.push(format!("Copying blob {}", layer.digest));
+        }
+        let mut descriptor = layer.clone();
+        descriptor.digest = digest;
+        descriptor.size = new_data.len() as i64;
+        descriptor.media_type = new_media_type;
+        layers.push(descriptor);
+    }
+    let (name, tag) = dest
+        .reference()
+        .docker_reference()
+        .map(|docker| {
+            (
+                docker.repository().to_string(),
+                docker.tag().unwrap_or_default().to_string(),
+            )
+        })
+        .unwrap_or_default();
+    let conversion = crate::schema1::convert_to_schema1(&config_bytes, &layers, &name, &tag)?;
+    for (digest, data) in &conversion.extra_blobs {
+        dest.put_blob(
+            digest,
+            data,
+            Some("application/vnd.docker.image.rootfs.diff.tar.gzip"),
+        )
+        .await?;
+    }
+    if !options.quiet {
+        messages.extend(layer_messages);
+    }
+    let mut all_signatures: Vec<Vec<u8>> = Vec::new();
+    if !options.remove_signatures
+        && let Ok(sigs) = source.signatures(instance_digest).await
+    {
+        all_signatures.extend(sigs);
+    }
+    if signing_requested(&options.signing) {
+        all_signatures.extend(create_signatures(
+            &conversion.manifest.bytes,
+            dest.reference(),
+            &options.signing,
+        )?);
+    }
+    dest.put_manifest(&conversion.manifest).await?;
+    if !options.quiet {
+        messages.push("Writing manifest to image destination".to_string());
+    }
+    let digest = conversion.manifest.digest()?;
+    if !all_signatures.is_empty() {
+        dest.put_signatures(instance_digest, &all_signatures)
+            .await?;
+        if !options.quiet {
+            messages.push("Storing signatures".to_string());
+        }
+    } else if options.remove_signatures {
+        dest.put_signatures(instance_digest, &[]).await?;
+    }
+    Ok(WrittenManifest {
+        bytes: conversion.manifest.bytes,
+        media_type: conversion.manifest.media_type,
         digest,
     })
 }
@@ -588,8 +969,9 @@ fn create_signatures(
     }
     if let Some(path) = &signing.sign_by_sigstore_private_key {
         let pass = passphrase.unwrap_or_default();
-        let signer = SigstoreSigner::from_private_key_file(std::path::Path::new(path), pass.as_bytes())
-            .map_err(|e| Error::Other(format!("initializing sigstore signer: {e}")))?;
+        let signer =
+            SigstoreSigner::from_private_key_file(std::path::Path::new(path), pass.as_bytes())
+                .map_err(|e| Error::Other(format!("initializing sigstore signer: {e}")))?;
         let sig = signer
             .sign_manifest(manifest, &identity)
             .map_err(|e| Error::Other(format!("creating sigstore signature: {e}")))?;
@@ -599,27 +981,52 @@ fn create_signatures(
         return Ok(vec![blob]);
     }
     if let Some(param_file) = &signing.sign_by_sigstore_param_file {
-        let text = std::fs::read_to_string(param_file)
-            .map_err(|e| Error::Other(format!("reading sigstore parameter file {param_file}: {e}")))?;
-        let value: serde_json::Value = serde_yaml::from_str(&text)
-            .map_err(|e| Error::Other(format!("parsing sigstore parameter file {param_file}: {e}")))?;
-        let key_path = value
+        let text = std::fs::read_to_string(param_file).map_err(|e| {
+            Error::Other(format!("reading sigstore parameter file {param_file}: {e}"))
+        })?;
+        let value: serde_json::Value = serde_yaml::from_str(&text).map_err(|e| {
+            Error::Other(format!("parsing sigstore parameter file {param_file}: {e}"))
+        })?;
+        let mapping = value.as_object().ok_or_else(|| {
+            Error::Other(format!(
+                "using --sign-by-sigstore: malformed parameter file {param_file}: expected a mapping"
+            ))
+        })?;
+        for key in mapping.keys() {
+            match key.as_str() {
+                "keyPath" | "keyPassphraseFile" => {}
+                "fulcio" | "rekorURL" | "fulcioURL" | "oidcMode" | "oidcIDToken"
+                | "oidcIssuerURL" | "oidcClientID" | "oidcClientSecret" => {
+                    return Err(Error::Other(format!(
+                        "using --sign-by-sigstore: unsupported online field {key:?}; only keyPath-based local signing is supported"
+                    )));
+                }
+                other => {
+                    return Err(Error::Other(format!(
+                        "using --sign-by-sigstore: unsupported field {other:?}; only keyPath-based local signing is supported"
+                    )));
+                }
+            }
+        }
+        let key_path = mapping
             .get("keyPath")
             .and_then(serde_json::Value::as_str)
             .ok_or_else(|| {
                 Error::Other(
-                    "using --sign-by-sigstore: only keyPath-based local signing is supported".into(),
+                    "using --sign-by-sigstore: only keyPath-based local signing is supported"
+                        .into(),
                 )
             })?;
-        let pass = match value.get("keyPassphraseFile").and_then(serde_json::Value::as_str) {
+        let pass = match mapping
+            .get("keyPassphraseFile")
+            .and_then(serde_json::Value::as_str)
+        {
             Some(path) => read_passphrase_file_arg(path)?.unwrap_or_default(),
             None => passphrase.unwrap_or_default(),
         };
-        let signer = SigstoreSigner::from_private_key_file(
-            std::path::Path::new(key_path),
-            pass.as_bytes(),
-        )
-        .map_err(|e| Error::Other(format!("using --sign-by-sigstore: {e}")))?;
+        let signer =
+            SigstoreSigner::from_private_key_file(std::path::Path::new(key_path), pass.as_bytes())
+                .map_err(|e| Error::Other(format!("using --sign-by-sigstore: {e}")))?;
         let sig = signer
             .sign_manifest(manifest, &identity)
             .map_err(|e| Error::Other(format!("creating sigstore signature: {e}")))?;
@@ -703,13 +1110,20 @@ fn transform_layer(
         (data.to_vec(), source_compression)
     };
 
-    let base_type = layer_media_type(
-        target_manifest_type,
-        compression_after,
-        is_foreign,
-        &layer.media_type,
-    );
-    let media_type = convert_layer_type(&base_type, target_manifest_type);
+    let media_type = if !needs_conversion && !layer.media_type.is_empty() {
+        // containers/image trusts the source descriptor's media type when the
+        // layer bytes are passed through unchanged (notably schema 1 layers,
+        // whose compression is not encoded in the manifest).
+        convert_layer_type(&layer.media_type, target_manifest_type)
+    } else {
+        let base_type = layer_media_type(
+            target_manifest_type,
+            compression_after,
+            is_foreign,
+            &layer.media_type,
+        );
+        convert_layer_type(&base_type, target_manifest_type)
+    };
     Ok((out_bytes, media_type))
 }
 
@@ -841,7 +1255,11 @@ async fn copy_index(
             .manifests
             .iter()
             .enumerate()
-            .filter(|(_, d)| d.platform.as_ref().is_some_and(|p| platform_matches(p, filters)))
+            .filter(|(_, d)| {
+                d.platform
+                    .as_ref()
+                    .is_some_and(|p| platform_matches(p, filters))
+            })
             .map(|(i, _)| i)
             .collect(),
     };
@@ -880,10 +1298,8 @@ async fn copy_index(
             {
                 let mut keep = descriptor.clone();
                 if type_changed && !options.preserve_digests {
-                    keep.media_type = convert_manifest_descriptor_media_type(
-                        &keep.media_type,
-                        &target_type,
-                    );
+                    keep.media_type =
+                        convert_manifest_descriptor_media_type(&keep.media_type, &target_type);
                     changed = true;
                 }
                 out_manifests.push(keep);
@@ -913,7 +1329,12 @@ async fn copy_index(
             .await?;
         out_manifests.push(updated);
         if !options.quiet {
-            messages.push(format!("Copying image {} ({}/{})", descriptor.digest, idx + 1, index.manifests.len()));
+            messages.push(format!(
+                "Copying image {} ({}/{})",
+                descriptor.digest,
+                idx + 1,
+                index.manifests.len()
+            ));
         }
     }
 
@@ -933,10 +1354,11 @@ async fn copy_index(
         new_index.to_raw()?
     };
     let mut all_signatures: Vec<Vec<u8>> = Vec::new();
-    if !options.remove_signatures && !options.remove_list_signatures {
-        if let Ok(sigs) = source.signatures(None).await {
-            all_signatures.extend(sigs);
-        }
+    if !options.remove_signatures
+        && !options.remove_list_signatures
+        && let Ok(sigs) = source.signatures(None).await
+    {
+        all_signatures.extend(sigs);
     }
     if signing_requested(&options.signing) {
         all_signatures.extend(create_signatures(
@@ -1136,10 +1558,10 @@ pub fn canonicalize_config(bytes: &[u8]) -> Result<Vec<u8>> {
         "os.features",
         "variant",
     ] {
-        if let Some(v) = obj.get(key) {
-            if should_emit_top(key, v) {
-                out.insert(key.to_string(), v.clone());
-            }
+        if let Some(v) = obj.get(key)
+            && should_emit_top(key, v)
+        {
+            out.insert(key.to_string(), v.clone());
         }
     }
     if let Some(config) = obj.get("config").and_then(Value::as_object) {
@@ -1156,19 +1578,19 @@ pub fn canonicalize_config(bytes: &[u8]) -> Result<Vec<u8>> {
             "StopSignal",
             "ArgsEscaped",
         ] {
-            if let Some(v) = config.get(key) {
-                if !is_empty_value(v) {
-                    cfg.insert(key.to_string(), v.clone());
-                }
+            if let Some(v) = config.get(key)
+                && !is_empty_value(v)
+            {
+                cfg.insert(key.to_string(), v.clone());
             }
         }
         if !cfg.is_empty() {
             out.insert("config".to_string(), Value::Object(cfg));
         }
-    } else if let Some(v) = obj.get("config") {
-        if !is_empty_value(v) {
-            out.insert("config".to_string(), v.clone());
-        }
+    } else if let Some(v) = obj.get("config")
+        && !is_empty_value(v)
+    {
+        out.insert("config".to_string(), v.clone());
     }
     if let Some(rootfs) = obj.get("rootfs").and_then(Value::as_object) {
         let mut rf = serde_json::Map::new();
@@ -1179,35 +1601,30 @@ pub fn canonicalize_config(bytes: &[u8]) -> Result<Vec<u8>> {
         }
         out.insert("rootfs".to_string(), Value::Object(rf));
     }
-    if let Some(history) = obj.get("history").and_then(Value::as_array) {
-        if !history.is_empty() {
-            let items: Vec<Value> = history
-                .iter()
-                .map(|h| {
-                    let mut m = serde_json::Map::new();
-                    if let Some(ho) = h.as_object() {
-                        for key in [
-                            "created",
-                            "created_by",
-                            "author",
-                            "comment",
-                            "empty_layer",
-                        ] {
-                            if let Some(v) = ho.get(key) {
-                                if !is_empty_value(v) {
-                                    m.insert(key.to_string(), v.clone());
-                                }
-                            }
+    if let Some(history) = obj.get("history").and_then(Value::as_array)
+        && !history.is_empty()
+    {
+        let items: Vec<Value> = history
+            .iter()
+            .map(|h| {
+                let mut m = serde_json::Map::new();
+                if let Some(ho) = h.as_object() {
+                    for key in ["created", "created_by", "author", "comment", "empty_layer"] {
+                        if let Some(v) = ho.get(key)
+                            && !is_empty_value(v)
+                        {
+                            m.insert(key.to_string(), v.clone());
                         }
                     }
-                    Value::Object(m)
-                })
-                .collect();
-            out.insert("history".to_string(), Value::Array(items));
-        }
+                }
+                Value::Object(m)
+            })
+            .collect();
+        out.insert("history".to_string(), Value::Array(items));
     }
-    serde_json::to_vec(&Value::Object(out))
-        .map_err(|e| Error::InvalidConfig(format!("encoding image config: {e}")))
+    let bytes = serde_json::to_vec(&Value::Object(out))
+        .map_err(|e| Error::InvalidConfig(format!("encoding image config: {e}")))?;
+    Ok(crate::schema1::go_json_escape(&bytes))
 }
 
 fn should_emit_top(key: &str, value: &Value) -> bool {

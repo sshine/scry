@@ -47,9 +47,10 @@ pub fn home_dir() -> Option<PathBuf> {
 /// Returns `$XDG_CONFIG_HOME`, falling back to `$HOME/.config`.
 pub fn xdg_config_home() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME")
-        && !dir.is_empty() {
-            return Some(PathBuf::from(dir));
-        }
+        && !dir.is_empty()
+    {
+        return Some(PathBuf::from(dir));
+    }
     home_dir().map(|home| home.join(".config"))
 }
 
@@ -213,9 +214,10 @@ impl RegistriesConfig {
         for registry in &self.registries {
             let prefix = registry.effective_prefix();
             if let Some(len) = ref_matching_prefix(reference, prefix)
-                && best.is_none_or(|(_, best_len)| len > best_len) {
-                    best = Some((registry, len));
-                }
+                && best.is_none_or(|(_, best_len)| len > best_len)
+            {
+                best = Some((registry, len));
+            }
         }
         best.map(|(registry, _)| registry)
     }
@@ -319,10 +321,11 @@ pub fn load_registries_conf(options: &ConfigOptions) -> Result<RegistriesConfig,
     } else {
         for path in default_registries_conf_paths() {
             if path.is_file() {
-                let content = std::fs::read_to_string(&path).map_err(|source| ConfigError::Read {
-                    path: path.clone(),
-                    source,
-                })?;
+                let content =
+                    std::fs::read_to_string(&path).map_err(|source| ConfigError::Read {
+                        path: path.clone(),
+                        source,
+                    })?;
                 config.merge_parsed(parse_registries_toml(
                     &content,
                     &path.display().to_string(),
@@ -352,20 +355,21 @@ pub fn load_registries_conf(options: &ConfigOptions) -> Result<RegistriesConfig,
         }
     }
 
-    if options.registries_conf.is_none() && options.registries_conf_dir.is_none()
+    if options.registries_conf.is_none()
+        && options.registries_conf_dir.is_none()
         && let Some(path) = std::env::var_os("CONTAINERS_REGISTRIES_CONF_OVERRIDE")
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
-        {
-            let content = std::fs::read_to_string(&path).map_err(|source| ConfigError::Read {
-                path: path.clone(),
-                source,
-            })?;
-            config.merge_parsed(parse_registries_toml(
-                &content,
-                &path.display().to_string(),
-            )?);
-        }
+    {
+        let content = std::fs::read_to_string(&path).map_err(|source| ConfigError::Read {
+            path: path.clone(),
+            source,
+        })?;
+        config.merge_parsed(parse_registries_toml(
+            &content,
+            &path.display().to_string(),
+        )?);
+    }
 
     if config.credential_helpers.is_empty() {
         config
@@ -375,7 +379,10 @@ pub fn load_registries_conf(options: &ConfigOptions) -> Result<RegistriesConfig,
     Ok(config)
 }
 
-fn collect_dropin_files(dirs: &[PathBuf], extensions: &[&str]) -> Result<Vec<PathBuf>, ConfigError> {
+fn collect_dropin_files(
+    dirs: &[PathBuf],
+    extensions: &[&str],
+) -> Result<Vec<PathBuf>, ConfigError> {
     // `dirs` is ordered from highest to lowest priority. A file with the same
     // basename in a higher-priority directory wins; the resulting files are
     // processed sorted by basename.
@@ -425,9 +432,7 @@ fn ref_matching_prefix(reference: &str, prefix: &str) -> Option<usize> {
             return None;
         }
         let end = index + suffix.len();
-        if end == reference.len()
-            || matches!(reference.as_bytes()[end], b':' | b'/' | b'@')
-        {
+        if end == reference.len() || matches!(reference.as_bytes()[end], b':' | b'/' | b'@') {
             return Some(end);
         }
         return None;
@@ -658,9 +663,7 @@ impl<'a> TomlParser<'a> {
             Some(_) => {
                 let start = self.pos;
                 while let Some(byte) = self.peek() {
-                    if byte.is_ascii_whitespace()
-                        || matches!(byte, b',' | b']' | b'}' | b'#')
-                    {
+                    if byte.is_ascii_whitespace() || matches!(byte, b',' | b']' | b'}' | b'#') {
                         break;
                     }
                     self.pos += 1;
@@ -727,12 +730,12 @@ fn parse_registries_toml(content: &str, path: &str) -> Result<ParsedRegistries, 
                     table = Table::Registry(config.registries.len() - 1);
                 }
                 "registry.mirror" => {
-                    if let Some(index) = config
-                        .registries
-                        .iter()
-                        .rposition(|registry| !registry.location.is_empty() || !registry.prefix.is_empty())
-                    {
-                        config.registries[index].mirrors.push(MirrorConfig::default());
+                    if let Some(index) = config.registries.iter().rposition(|registry| {
+                        !registry.location.is_empty() || !registry.prefix.is_empty()
+                    }) {
+                        config.registries[index]
+                            .mirrors
+                            .push(MirrorConfig::default());
                         let mirror_index = config.registries[index].mirrors.len() - 1;
                         table = Table::Mirror(index, mirror_index);
                     } else if let Some(registry) = config.registries.last_mut() {
@@ -746,7 +749,9 @@ fn parse_registries_toml(content: &str, path: &str) -> Result<ParsedRegistries, 
                         // during validation instead of silently passing.
                         config.registries.push(RegistryConfig::default());
                         let index = config.registries.len() - 1;
-                        config.registries[index].mirrors.push(MirrorConfig::default());
+                        config.registries[index]
+                            .mirrors
+                            .push(MirrorConfig::default());
                         table = Table::Mirror(index, 0);
                     }
                 }
@@ -908,11 +913,15 @@ fn validate_registry(registry: &mut RegistryConfig) -> Result<(), String> {
             return Err("invalid mirror: location cannot be empty".to_string());
         }
         if let Some(pull_from_mirror) = &mirror.pull_from_mirror
-            && !matches!(pull_from_mirror.as_str(), "all" | "digest-only" | "tag-only") {
-                return Err(format!(
-                    "invalid pull-from-mirror value {pull_from_mirror:?}: must be \"all\", \"digest-only\" or \"tag-only\""
-                ));
-            }
+            && !matches!(
+                pull_from_mirror.as_str(),
+                "all" | "digest-only" | "tag-only"
+            )
+        {
+            return Err(format!(
+                "invalid pull-from-mirror value {pull_from_mirror:?}: must be \"all\", \"digest-only\" or \"tag-only\""
+            ));
+        }
     }
     Ok(())
 }
@@ -1029,9 +1038,10 @@ impl RegistriesDConfig {
         let parsed = parse_image_ref(image_ref);
         for candidate in &parsed.policy_candidates {
             if let Some(namespace) = self.docker.get(candidate)
-                && let Some(top) = namespace_top_level(namespace, write) {
-                    return Some(top);
-                }
+                && let Some(top) = namespace_top_level(namespace, write)
+            {
+                return Some(top);
+            }
         }
         self.default_docker
             .as_ref()
@@ -1043,9 +1053,10 @@ impl RegistriesDConfig {
         let parsed = parse_image_ref(image_ref);
         for candidate in &parsed.policy_candidates {
             if let Some(namespace) = self.docker.get(candidate)
-                && let Some(flag) = namespace.use_sigstore_attachments {
-                    return flag;
-                }
+                && let Some(flag) = namespace.use_sigstore_attachments
+            {
+                return flag;
+            }
         }
         self.default_docker
             .as_ref()
@@ -1098,9 +1109,7 @@ impl RegistriesDConfig {
 }
 
 fn namespace_top_level(namespace: &RegistryNamespace, write: bool) -> Option<String> {
-    namespace
-        .signature_top_level(write)
-        .map(str::to_string)
+    namespace.signature_top_level(write).map(str::to_string)
 }
 
 /// Loads `registries.d` from the explicit directory or the standard search
@@ -1164,10 +1173,7 @@ pub fn default_lookaside_storage_url() -> String {
         "file:///var/lib/containers/sigstore".to_string()
     } else {
         let home = home_dir().unwrap_or_else(|| PathBuf::from("/"));
-        format!(
-            "file://{}/.local/share/containers/sigstore",
-            home.display()
-        )
+        format!("file://{}/.local/share/containers/sigstore", home.display())
     }
 }
 
@@ -1245,9 +1251,10 @@ fn parse_image_ref(image_ref: &str) -> ParsedImageRef {
 
 fn split_registry_and_path(name: &str) -> (&str, &str) {
     if let Some((first, rest)) = name.split_once('/')
-        && (first.contains('.') || first.contains(':') || first.eq_ignore_ascii_case("localhost")) {
-            return (first, rest);
-        }
+        && (first.contains('.') || first.contains(':') || first.eq_ignore_ascii_case("localhost"))
+    {
+        return (first, rest);
+    }
     ("", name)
 }
 
@@ -1321,8 +1328,6 @@ impl TlsDetails {
 
     /// Returns `true` if no settings are present.
     pub fn is_empty(&self) -> bool {
-        self.min_version.is_none()
-            && self.cipher_suites.is_none()
-            && self.named_groups.is_none()
+        self.min_version.is_none() && self.cipher_suites.is_none() && self.named_groups.is_none()
     }
 }

@@ -240,6 +240,34 @@ impl DockerReference {
             .as_ref()
             .map(|tag| format!("{}:{}", self.name(), tag))
     }
+
+    /// Docker's "familiar name": `docker.io/library/` is omitted for Docker
+    /// Hub library images, other registries are kept explicit.
+    pub fn familiar_name(&self) -> String {
+        if self.registry == "docker.io" {
+            if let Some(rest) = self.repository.strip_prefix("library/")
+                && !rest.contains('/')
+            {
+                return rest.to_string();
+            }
+            return self.repository.clone();
+        }
+        self.name()
+    }
+
+    /// Docker's `FamiliarString` (familiar name plus tag/digest).
+    pub fn familiar_string(&self) -> String {
+        let mut out = self.familiar_name();
+        if let Some(tag) = &self.tag {
+            out.push(':');
+            out.push_str(tag);
+        }
+        if let Some(digest) = &self.digest {
+            out.push('@');
+            out.push_str(&digest.to_string());
+        }
+        out
+    }
 }
 
 impl fmt::Display for DockerReference {
@@ -443,6 +471,13 @@ pub enum ReferenceSpec {
     },
     /// `tarball:path[:path...]`
     Tarball { paths: Vec<String> },
+    /// `docker-daemon:<docker-reference>` or `docker-daemon:sha256:<id>`
+    DockerDaemon {
+        id: Option<Digest>,
+        reference: Option<DockerReference>,
+    },
+    /// `sif:path` (read-only SIF image file)
+    Sif { path: PathBuf },
     /// A recognized transport that is not implemented locally.
     Unsupported { transport: Transport, raw: String },
 }
@@ -507,7 +542,18 @@ impl ImageReference {
             Transport::OciArchive => parse_oci_like(rest, true)?,
             Transport::DockerArchive => parse_docker_archive(rest)?,
             Transport::Tarball => parse_tarball(rest)?,
-            Transport::ContainersStorage | Transport::DockerDaemon | Transport::Sif => {
+            Transport::DockerDaemon => parse_docker_daemon(rest)?,
+            Transport::Sif => {
+                if rest.is_empty() {
+                    return Err(Error::InvalidReference(
+                        "sif: reference requires a file path".into(),
+                    ));
+                }
+                ReferenceSpec::Sif {
+                    path: PathBuf::from(rest),
+                }
+            }
+            Transport::ContainersStorage => {
                 if rest.is_empty() {
                     return Err(Error::InvalidReference(format!(
                         "{transport}: reference requires a value"
@@ -547,12 +593,15 @@ impl ImageReference {
         &self.spec
     }
 
-    /// Docker reference for `docker://` and `docker-archive:` references that
-    /// carry a tag.
+    /// Docker reference for `docker://`, `docker-archive:` and
+    /// `docker-daemon:` named references.
     pub fn docker_reference(&self) -> Option<&DockerReference> {
         match &self.spec {
             ReferenceSpec::Docker(r) => Some(r),
             ReferenceSpec::DockerArchive {
+                reference: Some(r), ..
+            } => Some(r),
+            ReferenceSpec::DockerDaemon {
                 reference: Some(r), ..
             } => Some(r),
             _ => None,
@@ -601,6 +650,16 @@ impl ImageReference {
             ReferenceSpec::Tarball { paths } => {
                 format!("tarball:{}", paths.join(":"))
             }
+            ReferenceSpec::DockerDaemon { id, reference } => {
+                if let Some(id) = id {
+                    format!("docker-daemon:{id}")
+                } else if let Some(reference) = reference {
+                    format!("docker-daemon:{}", reference.familiar_string())
+                } else {
+                    "docker-daemon:".to_string()
+                }
+            }
+            ReferenceSpec::Sif { path } => format!("sif:{}", path.display()),
             ReferenceSpec::Unsupported { transport, raw } => {
                 format!("{}:{raw}", transport.as_str())
             }
@@ -725,6 +784,55 @@ fn parse_tarball(rest: &str) -> Result<ReferenceSpec> {
         ));
     }
     Ok(ReferenceSpec::Tarball { paths })
+}
+
+fn parse_docker_daemon(rest: &str) -> Result<ReferenceSpec> {
+    if rest.is_empty() {
+        return Err(Error::InvalidReference(
+            "docker-daemon: reference requires a value".into(),
+        ));
+    }
+    if let Ok(digest) = Digest::parse(rest) {
+        if digest.algorithm() != crate::digest::Algorithm::Sha256 {
+            return Err(Error::InvalidReference(format!(
+                "Invalid docker-daemon: reference {rest}: only digest algorithm sha256 accepted"
+            )));
+        }
+        return Ok(ReferenceSpec::DockerDaemon {
+            id: Some(digest),
+            reference: None,
+        });
+    }
+    if rest.len() == 64 && rest.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(Error::InvalidReference(format!(
+            "invalid repository name ({rest}), cannot specify 64-byte hexadecimal strings"
+        )));
+    }
+    if let Ok(repository_only) = DockerReference::parse_repository(rest) {
+        return Err(Error::InvalidReference(format!(
+            "docker-daemon: reference {} has neither a tag nor a digest",
+            repository_only.familiar_string()
+        )));
+    }
+    let reference = DockerReference::parse(rest)?;
+    // Short-name normalization turns `sha256:tag` into
+    // `docker.io/library/sha256:tag`; compare the familiar name so that only
+    // the reserved `sha256` repository (including Docker Hub) is rejected.
+    if reference.familiar_name() == "sha256" {
+        return Err(Error::InvalidReference(format!(
+            "Invalid docker-daemon: reference {rest}: The sha256 repository name is reserved for (non-shortened) digest references"
+        )));
+    }
+    if reference.tag().is_some() && reference.digest().is_some() {
+        return Err(Error::InvalidReference(
+            "docker-daemon: references with both a tag and digest are currently not supported"
+                .into(),
+        ));
+    }
+    Ok(ReferenceSpec::DockerDaemon {
+        id: None,
+        reference: Some(reference),
+    })
 }
 
 #[cfg(test)]
@@ -901,16 +1009,67 @@ mod tests {
         );
         assert!(ImageReference::parse("docker:alpine").is_err());
 
-        for spec in [
-            "containers-storage:localhost/foo:latest",
-            "docker-daemon:alpine:latest",
-            "sif:/tmp/foo.sif",
-        ] {
-            let r = ImageReference::parse(spec).unwrap();
-            assert_eq!(r.ensure_supported().unwrap_err().exit_code(), 1);
-        }
+        let r = ImageReference::parse("containers-storage:localhost/foo:latest").unwrap();
+        assert_eq!(r.ensure_supported().unwrap_err().exit_code(), 1);
+        let r = ImageReference::parse("docker-daemon:alpine:latest").unwrap();
+        assert_eq!(r.canonical_string(), "docker-daemon:alpine:latest");
+        assert!(r.ensure_supported().is_ok());
+        let r = ImageReference::parse("sif:/tmp/foo.sif").unwrap();
+        assert_eq!(r.canonical_string(), "sif:/tmp/foo.sif");
+        assert!(r.ensure_supported().is_ok());
         assert!(ImageReference::parse("unknown:foo").is_err());
         assert!(ImageReference::parse("/tmp/no-transport").is_err());
+    }
+
+    #[test]
+    fn parse_docker_daemon_and_sif() {
+        let id = "sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+        let r = ImageReference::parse(&format!("docker-daemon:{id}")).unwrap();
+        assert_eq!(
+            r.spec(),
+            &ReferenceSpec::DockerDaemon {
+                id: Some(Digest::parse(id).unwrap()),
+                reference: None,
+            }
+        );
+        assert_eq!(r.canonical_string(), format!("docker-daemon:{id}"));
+
+        let r = ImageReference::parse("docker-daemon:quay.io/org/img:tag").unwrap();
+        assert!(matches!(
+            r.spec(),
+            ReferenceSpec::DockerDaemon {
+                id: None,
+                reference: Some(_)
+            }
+        ));
+        assert_eq!(r.canonical_string(), "docker-daemon:quay.io/org/img:tag");
+        assert!(ImageReference::parse("docker-daemon:alpine").is_err());
+        assert!(ImageReference::parse("docker-daemon:alpine:tag@sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824").is_err());
+        assert!(
+            ImageReference::parse(&format!("docker-daemon:sha512:{}", "a".repeat(128))).is_err()
+        );
+        for reserved in [
+            "docker-daemon:sha256:bad",
+            "docker-daemon:sha256:1234",
+            "docker-daemon:docker.io/library/sha256:tag",
+        ] {
+            let err = ImageReference::parse(reserved).unwrap_err();
+            assert_eq!(err.exit_code(), 1);
+            assert!(
+                err.to_string().contains(
+                    "The sha256 repository name is reserved for (non-shortened) digest references"
+                ),
+                "reference {reserved}: {err}"
+            );
+        }
+        assert!(ImageReference::parse("docker-daemon:example.com/sha256:tag").is_ok());
+        assert_eq!(
+            ImageReference::parse("sif:/tmp/foo.sif").unwrap().spec(),
+            &ReferenceSpec::Sif {
+                path: PathBuf::from("/tmp/foo.sif")
+            }
+        );
+        assert!(ImageReference::parse("sif:").is_err());
     }
 
     #[test]

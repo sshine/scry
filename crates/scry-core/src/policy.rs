@@ -7,8 +7,11 @@ use base64::Engine as _;
 use serde_json::Value;
 use thiserror::Error;
 
+use crate::signing::sigstore::{
+    RekorPublicKey, SigstorePolicyTrust, parse_rekor_public_keys, verify_sigstore_policy_signature,
+};
 use crate::signing::{
-    ImageSignature, KeyRing, SigstoreSignature, SigstoreVerifier, SigningError, digest_matches,
+    ImageSignature, KeyRing, SigningError, SigstoreSignature, SigstoreVerifier, digest_matches,
     parse_sigstore_payload, verify_signature_against_keyring,
 };
 
@@ -257,14 +260,9 @@ impl DockerReference {
         if let Some(colon) = name.find(':') {
             name.truncate(colon);
         }
-        loop {
-            match name.find('.') {
-                Some(dot) => {
-                    name = name[dot + 1..].to_string();
-                    res.push(format!("*.{name}"));
-                }
-                None => break,
-            }
+        while let Some(dot) = name.find('.') {
+            name = name[dot + 1..].to_string();
+            res.push(format!("*.{name}"));
         }
         res
     }
@@ -276,6 +274,9 @@ pub struct Policy {
     pub transports: BTreeMap<String, BTreeMap<String, Vec<PolicyRequirement>>>,
 }
 
+// PolicyRequirement values are stored once per policy entry; boxing the large
+// SigstoreSigned variant would change the public enum shape for little gain.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PolicyRequirement {
     InsecureAcceptAnything,
@@ -359,9 +360,16 @@ pub enum ReferenceMatch {
     MatchExact,
     MatchRepoDigestOrExact,
     MatchRepository,
-    ExactReference { docker_reference: String },
-    ExactRepository { docker_repository: String },
-    RemapIdentity { prefix: String, signed_prefix: String },
+    ExactReference {
+        docker_reference: String,
+    },
+    ExactRepository {
+        docker_repository: String,
+    },
+    RemapIdentity {
+        prefix: String,
+        signed_prefix: String,
+    },
 }
 
 fn obj<'a>(
@@ -401,15 +409,13 @@ fn decode_b64(value: &Value, what: &str) -> Result<Vec<u8>, PolicyError> {
     })?;
     base64::engine::general_purpose::STANDARD
         .decode(s.as_bytes())
-        .map_err(|e| {
-            PolicyError::InvalidPolicyFormatError(format!("{what}: invalid base64: {e}"))
-        })
+        .map_err(|e| PolicyError::InvalidPolicyFormatError(format!("{what}: invalid base64: {e}")))
 }
 
 fn decode_b64_list(value: &Value, what: &str) -> Result<Vec<Vec<u8>>, PolicyError> {
-    let arr = value.as_array().ok_or_else(|| {
-        PolicyError::InvalidPolicyFormatError(format!("{what} must be an array"))
-    })?;
+    let arr = value
+        .as_array()
+        .ok_or_else(|| PolicyError::InvalidPolicyFormatError(format!("{what} must be an array")))?;
     arr.iter()
         .enumerate()
         .map(|(i, v)| decode_b64(v, &format!("{what}[{i}]")))
@@ -422,9 +428,9 @@ fn parse_string_list(value: &Value, what: &str) -> Result<Vec<String>, PolicyErr
         .ok_or_else(|| PolicyError::InvalidPolicyFormatError(format!("{what} must be an array")))?;
     arr.iter()
         .map(|v| {
-            v.as_str()
-                .map(str::to_string)
-                .ok_or_else(|| PolicyError::InvalidPolicyFormatError(format!("{what} must contain strings")))
+            v.as_str().map(str::to_string).ok_or_else(|| {
+                PolicyError::InvalidPolicyFormatError(format!("{what} must contain strings"))
+            })
         })
         .collect()
 }
@@ -449,14 +455,16 @@ fn parse_reference_match(value: &Value) -> Result<ReferenceMatch, PolicyError> {
             Ok(ReferenceMatch::MatchRepository)
         }
         "exactReference" => {
-            check_keys(obj, &["type", "dockerReference"], &["type", "dockerReference"])?;
+            check_keys(
+                obj,
+                &["type", "dockerReference"],
+                &["type", "dockerReference"],
+            )?;
             let val = obj
                 .get("dockerReference")
                 .and_then(Value::as_str)
                 .ok_or_else(|| {
-                    PolicyError::InvalidPolicyFormatError(
-                        "dockerReference must be a string".into(),
-                    )
+                    PolicyError::InvalidPolicyFormatError("dockerReference must be a string".into())
                 })?;
             let parsed = DockerReference::parse_normalized(val).map_err(|_| {
                 PolicyError::InvalidPolicyFormatError(format!(
@@ -501,18 +509,17 @@ fn parse_reference_match(value: &Value) -> Result<ReferenceMatch, PolicyError> {
                 &["type", "prefix", "signedPrefix"],
                 &["type", "prefix", "signedPrefix"],
             )?;
-            let prefix = obj
-                .get("prefix")
-                .and_then(Value::as_str)
-                .ok_or_else(|| {
-                    PolicyError::InvalidPolicyFormatError("prefix must be a string".into())
-                })?;
-            let signed_prefix = obj
-                .get("signedPrefix")
-                .and_then(Value::as_str)
-                .ok_or_else(|| {
-                    PolicyError::InvalidPolicyFormatError("signedPrefix must be a string".into())
-                })?;
+            let prefix = obj.get("prefix").and_then(Value::as_str).ok_or_else(|| {
+                PolicyError::InvalidPolicyFormatError("prefix must be a string".into())
+            })?;
+            let signed_prefix =
+                obj.get("signedPrefix")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        PolicyError::InvalidPolicyFormatError(
+                            "signedPrefix must be a string".into(),
+                        )
+                    })?;
             if prefix.is_empty() || signed_prefix.is_empty() {
                 return Err(PolicyError::InvalidPolicyFormatError(
                     "prefix and signedPrefix must not be empty".into(),
@@ -673,7 +680,14 @@ fn parse_requirement(value: &Value) -> Result<PolicyRequirement, PolicyError> {
         "signedBy" => {
             check_keys(
                 obj,
-                &["type", "keyType", "keyPath", "keyPaths", "keyData", "signedIdentity"],
+                &[
+                    "type",
+                    "keyType",
+                    "keyPath",
+                    "keyPaths",
+                    "keyData",
+                    "signedIdentity",
+                ],
                 &["type", "keyType"],
             )?;
             let key_type = obj
@@ -924,10 +938,9 @@ impl Policy {
             .map_err(|e| PolicyError::InvalidPolicyFormatError(e.to_string()))?;
         let root = obj(&value, "policy")?;
         check_keys(root, &["default", "transports"], &["default"])?;
-        let default = parse_requirements(
-            root.get("default")
-                .ok_or_else(|| PolicyError::InvalidPolicyFormatError("Default policy is missing".into()))?,
-        )?;
+        let default = parse_requirements(root.get("default").ok_or_else(|| {
+            PolicyError::InvalidPolicyFormatError("Default policy is missing".into())
+        })?)?;
         let mut transports = BTreeMap::new();
         if let Some(tv) = root.get("transports") {
             let tobj = obj(tv, "transports")?;
@@ -947,9 +960,8 @@ impl Policy {
     }
 
     pub fn from_file(path: &Path) -> Result<Self, PolicyError> {
-        let data = std::fs::read(path).map_err(|e| {
-            PolicyError::Other(format!("reading {}: {e}", path.display()))
-        })?;
+        let data = std::fs::read(path)
+            .map_err(|e| PolicyError::Other(format!("reading {}: {e}", path.display())))?;
         Self::from_bytes(&data).map_err(|e| {
             PolicyError::InvalidPolicyFormatError(format!(
                 "invalid policy in {:?}: {e}",
@@ -967,10 +979,10 @@ impl Policy {
         if let Some(path) = policy_path {
             return Self::from_file(Path::new(path));
         }
-        if let Some(env_path) = std::env::var_os("CONTAINERS_POLICY_JSON") {
-            if !env_path.is_empty() {
-                return Self::from_file(Path::new(&env_path));
-            }
+        if let Some(env_path) = std::env::var_os("CONTAINERS_POLICY_JSON")
+            && !env_path.is_empty()
+        {
+            return Self::from_file(Path::new(&env_path));
         }
         for path in [
             PathBuf::from("/etc/containers/policy.json"),
@@ -1074,9 +1086,7 @@ impl ImageInfo {
     }
 
     fn local(transport: &str, path: &str, manifest: Vec<u8>) -> Result<Self, PolicyError> {
-        let path = path
-            .strip_prefix(&format!("{transport}:"))
-            .unwrap_or(path);
+        let path = path.strip_prefix(&format!("{transport}:")).unwrap_or(path);
         let resolved = resolve_local_path(path)?;
         let identity = resolved.to_string_lossy().to_string();
         let mut namespaces = Vec::new();
@@ -1161,10 +1171,7 @@ impl PolicyContext {
         self.require_signed = val;
     }
 
-    pub fn requirements_for_image<'a>(
-        &'a self,
-        image: &ImageInfo,
-    ) -> &'a [PolicyRequirement] {
+    pub fn requirements_for_image<'a>(&'a self, image: &ImageInfo) -> &'a [PolicyRequirement] {
         if let Some(scopes) = self.policy.transports.get(&image.transport) {
             if let Some(reqs) = scopes.get(&image.identity) {
                 return reqs;
@@ -1247,10 +1254,8 @@ impl PolicyContext {
                     },
                 }
             }
-            if !rejected {
-                if let Some(sig) = accepted_sig {
-                    out.push(sig);
-                }
+            if !rejected && let Some(sig) = accepted_sig {
+                out.push(sig);
             }
         }
         Ok(out)
@@ -1303,22 +1308,20 @@ fn load_config_bytes(
 ) -> Result<Vec<Vec<u8>>, PolicyError> {
     let mut sources = 0;
     let mut out = Vec::new();
-    if let Some(p) = path {
-        if !p.is_empty() {
-            sources += 1;
-            let bytes = std::fs::read(p).map_err(|e| {
-                PolicyError::Other(format!("reading {p}: {e}"))
-            })?;
-            out.push(bytes);
-        }
+    if let Some(p) = path
+        && !p.is_empty()
+    {
+        sources += 1;
+        let bytes =
+            std::fs::read(p).map_err(|e| PolicyError::Other(format!("reading {p}: {e}")))?;
+        out.push(bytes);
     }
     if let Some(ps) = paths {
         sources += 1;
         out.clear();
         for p in ps {
-            let bytes = std::fs::read(p).map_err(|e| {
-                PolicyError::Other(format!("reading {p}: {e}"))
-            })?;
+            let bytes =
+                std::fs::read(p).map_err(|e| PolicyError::Other(format!("reading {p}: {e}")))?;
             out.push(bytes);
         }
     }
@@ -1341,22 +1344,20 @@ fn load_config_bytes_multi(
 ) -> Result<Vec<Vec<u8>>, PolicyError> {
     let mut sources = 0;
     let mut out = Vec::new();
-    if let Some(p) = path {
-        if !p.is_empty() {
-            sources += 1;
-            let bytes = std::fs::read(p).map_err(|e| {
-                PolicyError::Other(format!("reading {p}: {e}"))
-            })?;
-            out.push(bytes);
-        }
+    if let Some(p) = path
+        && !p.is_empty()
+    {
+        sources += 1;
+        let bytes =
+            std::fs::read(p).map_err(|e| PolicyError::Other(format!("reading {p}: {e}")))?;
+        out.push(bytes);
     }
     if let Some(ps) = paths {
         sources += 1;
         out.clear();
         for p in ps {
-            let bytes = std::fs::read(p).map_err(|e| {
-                PolicyError::Other(format!("reading {p}: {e}"))
-            })?;
+            let bytes =
+                std::fs::read(p).map_err(|e| PolicyError::Other(format!("reading {p}: {e}")))?;
             out.push(bytes);
         }
     }
@@ -1464,9 +1465,7 @@ fn evaluate_signed_by(
         ));
     }
     if rejections.len() == 1 {
-        return Err(PolicyError::PolicyRequirementError(
-            rejections.remove(0),
-        ));
+        return Err(PolicyError::PolicyRequirementError(rejections.remove(0)));
     }
     Err(PolicyError::PolicyRequirementError(format!(
         "None of the signatures were accepted, reasons: {}",
@@ -1474,23 +1473,198 @@ fn evaluate_signed_by(
     )))
 }
 
-fn evaluate_sigstore_signed(
-    sigstore: &SigstoreSigned,
-    image: &ImageInfo,
-) -> Result<Vec<AcceptedSignature>, PolicyError> {
-    if sigstore.fulcio.is_some() {
-        return Err(PolicyError::PolicyRequirementError(
-            "sigstoreSigned policy with fulcio is not implemented".into(),
-        ));
+enum PreparedSigstoreTrust {
+    PublicKey {
+        verifier: SigstoreVerifier,
+        rekor_keys: Vec<RekorPublicKey>,
+    },
+    Pki {
+        ca_roots_pem: Vec<u8>,
+        ca_intermediates_pem: Option<Vec<u8>>,
+        subject_email: Option<String>,
+        subject_hostname: Option<String>,
+    },
+    Fulcio {
+        ca_pem: Vec<u8>,
+        oidc_issuer: String,
+        subject_email: String,
+        rekor_keys: Vec<RekorPublicKey>,
+    },
+}
+
+impl PreparedSigstoreTrust {
+    fn as_trust(&self) -> SigstorePolicyTrust<'_> {
+        match self {
+            PreparedSigstoreTrust::PublicKey {
+                verifier,
+                rekor_keys,
+            } => SigstorePolicyTrust::PublicKey {
+                verifier,
+                rekor_keys,
+            },
+            PreparedSigstoreTrust::Pki {
+                ca_roots_pem,
+                ca_intermediates_pem,
+                subject_email,
+                subject_hostname,
+            } => SigstorePolicyTrust::Pki {
+                ca_roots_pem,
+                ca_intermediates_pem: ca_intermediates_pem.as_deref(),
+                subject_email: subject_email.as_deref(),
+                subject_hostname: subject_hostname.as_deref(),
+            },
+            PreparedSigstoreTrust::Fulcio {
+                ca_pem,
+                oidc_issuer,
+                subject_email,
+                rekor_keys,
+            } => SigstorePolicyTrust::Fulcio {
+                ca_pem,
+                oidc_issuer,
+                subject_email,
+                rekor_keys,
+            },
+        }
     }
-    if sigstore.pki.is_some() {
-        return Err(PolicyError::PolicyRequirementError(
-            "sigstoreSigned policy with pki is not implemented".into(),
-        ));
-    }
-    let not_one = "Internal inconsistency: more than one of \"keyPath\", \"keyPaths\", \"keyData\", \"keyDatas\" specified";
+}
+
+fn load_rekor_public_keys(sigstore: &SigstoreSigned) -> Result<Vec<RekorPublicKey>, PolicyError> {
     let pems = load_config_bytes_multi(
-        not_one,
+        "Internal inconsistency: more than one of \"rekorPublicKeyPath\", \"rekorPublicKeyPaths\", \"rekorPublicKeyData\", \"rekorPublicKeyDatas\" specified",
+        sigstore.rekor_public_key_path.as_deref(),
+        sigstore.rekor_public_key_paths.as_ref(),
+        sigstore.rekor_public_key_data.as_ref(),
+        sigstore.rekor_public_key_datas.as_ref(),
+    )?;
+    if pems.is_empty() {
+        return Ok(Vec::new());
+    }
+    parse_rekor_public_keys(&pems).map_err(PolicyError::from)
+}
+
+fn load_single_certificate_blob(
+    path: Option<&str>,
+    data: Option<&Vec<u8>>,
+    both_error: &str,
+    missing_error: &str,
+) -> Result<Vec<u8>, PolicyError> {
+    let mut blobs = load_config_bytes(both_error, path, None, data)?;
+    if blobs.len() != 1 {
+        return Err(PolicyError::Other(missing_error.to_string()));
+    }
+    Ok(blobs.remove(0))
+}
+
+fn prepare_sigstore_trust(sigstore: &SigstoreSigned) -> Result<PreparedSigstoreTrust, PolicyError> {
+    let key_sources = [
+        sigstore
+            .key_path
+            .as_ref()
+            .is_some_and(|path| !path.is_empty()),
+        sigstore.key_paths.is_some(),
+        sigstore.key_data.is_some(),
+        sigstore.key_datas.is_some(),
+        sigstore.fulcio.is_some(),
+        sigstore.pki.is_some(),
+    ]
+    .into_iter()
+    .filter(|present| *present)
+    .count();
+    if key_sources > 1 {
+        return Err(PolicyError::Other(
+            "Internal inconsistency: More than one of public key, Fulcio, or PKI specified".into(),
+        ));
+    }
+    if key_sources == 0 {
+        return Err(PolicyError::Other(
+            "Internal inconsistency: A public key, Fulcio, or PKI must be specified.".into(),
+        ));
+    }
+
+    if let Some(fulcio) = &sigstore.fulcio {
+        let ca_pem = load_single_certificate_blob(
+            fulcio.ca_path.as_deref(),
+            fulcio.ca_data.as_ref(),
+            "Internal inconsistency: both \"caPath\" and \"caData\" specified",
+            "Internal inconsistency: Fulcio specified with not exactly one of \"caPath\" nor \"caData\"",
+        )?;
+        let oidc_issuer = fulcio.oidc_issuer.clone().ok_or_else(|| {
+            PolicyError::Other(
+                "Internal inconsistency: Fulcio use set up without OIDC issuer".into(),
+            )
+        })?;
+        let subject_email = fulcio.subject_email.clone().ok_or_else(|| {
+            PolicyError::Other(
+                "Internal inconsistency: Fulcio use set up without subject email".into(),
+            )
+        })?;
+        let rekor_keys = load_rekor_public_keys(sigstore)?;
+        if rekor_keys.is_empty() {
+            return Err(PolicyError::Other(
+                "At least one of rekorPublickeyPath, rekorPublicKeyPaths, rekorPublickeyData and rekorPublicKeyDatas must be specified if fulcio is used"
+                    .into(),
+            ));
+        }
+        return Ok(PreparedSigstoreTrust::Fulcio {
+            ca_pem,
+            oidc_issuer,
+            subject_email,
+            rekor_keys,
+        });
+    }
+
+    if let Some(pki) = &sigstore.pki {
+        let has_rekor = sigstore
+            .rekor_public_key_path
+            .as_ref()
+            .is_some_and(|path| !path.is_empty())
+            || sigstore.rekor_public_key_paths.is_some()
+            || sigstore.rekor_public_key_data.is_some()
+            || sigstore.rekor_public_key_datas.is_some();
+        if has_rekor {
+            return Err(PolicyError::Other(
+                "rekorPublickeyPath, rekorPublicKeyPaths, rekorPublickeyData and rekorPublicKeyDatas are not supported for pki"
+                    .into(),
+            ));
+        }
+        let ca_roots_pem = load_single_certificate_blob(
+            pki.ca_roots_path.as_deref(),
+            pki.ca_roots_data.as_ref(),
+            "Internal inconsistency: both \"caRootsPath\" and \"caRootsData\" specified",
+            "Internal inconsistency: PKI specified with not exactly one of \"caRootsPath\" nor \"caRootsData\"",
+        )?;
+        let mut intermediate_blobs = load_config_bytes(
+            "Internal inconsistency: both \"caIntermediatesPath\" and \"caIntermediatesData\" specified",
+            pki.ca_intermediates_path.as_deref(),
+            None,
+            pki.ca_intermediates_data.as_ref(),
+        )?;
+        let ca_intermediates_pem = if intermediate_blobs.is_empty() {
+            None
+        } else if intermediate_blobs.len() == 1 {
+            Some(intermediate_blobs.remove(0))
+        } else {
+            return Err(PolicyError::Other(
+                "Internal inconsistency: PKI specified with invalid value from \"caIntermediatesPath\" or \"caIntermediatesData\""
+                    .into(),
+            ));
+        };
+        if pki.subject_email.is_none() && pki.subject_hostname.is_none() {
+            return Err(PolicyError::Other(
+                "Internal inconsistency: PKI use set up without subject email or subject hostname"
+                    .into(),
+            ));
+        }
+        return Ok(PreparedSigstoreTrust::Pki {
+            ca_roots_pem,
+            ca_intermediates_pem,
+            subject_email: pki.subject_email.clone(),
+            subject_hostname: pki.subject_hostname.clone(),
+        });
+    }
+
+    let pems = load_config_bytes_multi(
+        "Internal inconsistency: more than one of \"keyPath\", \"keyPaths\", \"keyData\", \"keyDatas\" specified",
         sigstore.key_path.as_deref(),
         sigstore.key_paths.as_ref(),
         sigstore.key_data.as_ref(),
@@ -1502,6 +1676,18 @@ fn evaluate_sigstore_signed(
         ));
     }
     let verifier = SigstoreVerifier::from_public_key_pems(&pems)?;
+    let rekor_keys = load_rekor_public_keys(sigstore)?;
+    Ok(PreparedSigstoreTrust::PublicKey {
+        verifier,
+        rekor_keys,
+    })
+}
+
+fn evaluate_sigstore_signed(
+    sigstore: &SigstoreSigned,
+    image: &ImageInfo,
+) -> Result<Vec<AcceptedSignature>, PolicyError> {
+    let prepared = prepare_sigstore_trust(sigstore)?;
 
     let mut rejections: Vec<String> = Vec::new();
     let mut found_non_sigstore = 0usize;
@@ -1512,18 +1698,12 @@ fn evaluate_sigstore_signed(
             found_non_sigstore += 1;
             continue;
         };
-        if sigstore_sig.untrusted_mime_type
-            != crate::signing::COSIGN_SIMPLE_SIGNING_MEDIA_TYPE
-        {
+        if sigstore_sig.untrusted_mime_type != crate::signing::COSIGN_SIMPLE_SIGNING_MEDIA_TYPE {
             found_non_attachment += 1;
             continue;
         }
-        match verify_sigstore_signature_for_policy(
-            &verifier,
-            sigstore_sig,
-            sigstore,
-            image,
-        ) {
+        let trust = prepared.as_trust();
+        match verify_sigstore_signature_for_policy(&trust, sigstore_sig, sigstore, image) {
             Ok(accepted_sig) => {
                 accepted.push(accepted_sig);
                 return Ok(accepted);
@@ -1542,9 +1722,7 @@ fn evaluate_sigstore_signed(
         return Err(PolicyError::PolicyRequirementError(msg));
     }
     if rejections.len() == 1 {
-        return Err(PolicyError::PolicyRequirementError(
-            rejections.remove(0),
-        ));
+        return Err(PolicyError::PolicyRequirementError(rejections.remove(0)));
     }
     Err(PolicyError::PolicyRequirementError(format!(
         "None of the signatures were accepted, reasons: {}",
@@ -1553,17 +1731,12 @@ fn evaluate_sigstore_signed(
 }
 
 fn verify_sigstore_signature_for_policy(
-    verifier: &SigstoreVerifier,
+    trust: &SigstorePolicyTrust<'_>,
     sig: &SigstoreSignature,
     policy: &SigstoreSigned,
     image: &ImageInfo,
 ) -> Result<AcceptedSignature, PolicyError> {
-    let signature_b64 = sig.signature_base64().map_err(|e| {
-        PolicyError::InvalidSignatureError(e.to_string())
-    })?;
-    verifier
-        .verify_payload(&sig.untrusted_payload, signature_b64)
-        .map_err(|e| PolicyError::InvalidSignatureError(e.to_string()))?;
+    verify_sigstore_policy_signature(trust, sig).map_err(PolicyError::from)?;
     let payload = parse_sigstore_payload(&sig.untrusted_payload)?;
     if !policy
         .signed_identity
@@ -1589,26 +1762,13 @@ fn verify_sigstore_signature_for_policy(
 
 impl ReferenceMatch {
     pub fn matches_docker_reference(&self, image: &ImageInfo, signed_reference: &str) -> bool {
-        let Some(intended_str) = &image.docker_reference else {
-            return false;
-        };
-        let Ok(intended) = DockerReference::parse_normalized(intended_str) else {
-            return false;
-        };
         let Ok(signature) = DockerReference::parse_normalized(signed_reference) else {
             return false;
         };
         match self {
-            ReferenceMatch::MatchExact => {
-                if intended.is_name_only() || signature.is_name_only() {
-                    return false;
-                }
-                signature.to_string() == intended.to_string()
-            }
-            ReferenceMatch::MatchRepoDigestOrExact => {
-                match_repo_digest_or_exact(&intended, &signature)
-            }
-            ReferenceMatch::MatchRepository => signature.name() == intended.name(),
+            // These variants only inspect the signed payload reference; the
+            // image itself does not need to carry a Docker reference (for
+            // example `dir:` sources).
             ReferenceMatch::ExactReference { docker_reference } => {
                 let Ok(expected) = DockerReference::parse_normalized(docker_reference) else {
                     return false;
@@ -1624,15 +1784,37 @@ impl ReferenceMatch {
                 };
                 signature.name() == expected.name()
             }
-            ReferenceMatch::RemapIdentity {
-                prefix,
-                signed_prefix,
-            } => {
-                let remapped = remap_reference_prefix(&intended, prefix, signed_prefix);
-                let Ok(remapped) = remapped else {
+            _ => {
+                let Some(intended_str) = &image.docker_reference else {
                     return false;
                 };
-                match_repo_digest_or_exact(&remapped, &signature)
+                let Ok(intended) = DockerReference::parse_normalized(intended_str) else {
+                    return false;
+                };
+                match self {
+                    ReferenceMatch::MatchExact => {
+                        if intended.is_name_only() || signature.is_name_only() {
+                            return false;
+                        }
+                        signature.to_string() == intended.to_string()
+                    }
+                    ReferenceMatch::MatchRepoDigestOrExact => {
+                        match_repo_digest_or_exact(&intended, &signature)
+                    }
+                    ReferenceMatch::MatchRepository => signature.name() == intended.name(),
+                    ReferenceMatch::RemapIdentity {
+                        prefix,
+                        signed_prefix,
+                    } => {
+                        let remapped = remap_reference_prefix(&intended, prefix, signed_prefix);
+                        let Ok(remapped) = remapped else {
+                            return false;
+                        };
+                        match_repo_digest_or_exact(&remapped, &signature)
+                    }
+                    ReferenceMatch::ExactReference { .. }
+                    | ReferenceMatch::ExactRepository { .. } => unreachable!(),
+                }
             }
         }
     }
@@ -1671,6 +1853,7 @@ fn remap_reference_prefix(
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
     use super::*;
 
     #[test]
@@ -1705,7 +1888,8 @@ mod tests {
         let img = ImageInfo::dir("/tmp", b"manifest".to_vec()).unwrap();
         let ctx = PolicyContext::new(p);
         assert!(ctx.verify_image(&img).is_err());
-        let docker_img = ImageInfo::docker("testing/manifest:latest", b"manifest".to_vec()).unwrap();
+        let docker_img =
+            ImageInfo::docker("testing/manifest:latest", b"manifest".to_vec()).unwrap();
         assert!(ctx.verify_image(&docker_img).is_ok());
     }
 }

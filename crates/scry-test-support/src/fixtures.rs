@@ -217,7 +217,8 @@ impl FixtureImage {
         self.layers
             .iter()
             .map(|(_, bytes, media_type)| {
-                let uncompressed = if media_type.ends_with("+gzip") {
+                let uncompressed = if media_type.ends_with("+gzip") || media_type.ends_with(".gzip")
+                {
                     gunzip(bytes)
                 } else {
                     bytes.clone()
@@ -244,10 +245,7 @@ impl FixtureImage {
         for (digest, bytes, _) in &self.layers {
             std::fs::write(dir.join(hex_digest(digest)), bytes)?;
         }
-        std::fs::write(
-            dir.join("version"),
-            "Directory Transport Version: 1.1\n",
-        )?;
+        std::fs::write(dir.join("version"), "Directory Transport Version: 1.1\n")?;
         Ok(())
     }
 
@@ -271,10 +269,7 @@ impl FixtureImage {
     /// Write a single-image OCI layout directory.
     pub fn write_oci(&self, dir: &std::path::Path, tag: Option<&str>) -> std::io::Result<()> {
         self.write_oci_objects(dir)?;
-        std::fs::write(
-            dir.join("oci-layout"),
-            br#"{"imageLayoutVersion":"1.0.0"}"#,
-        )?;
+        std::fs::write(dir.join("oci-layout"), br#"{"imageLayoutVersion":"1.0.0"}"#)?;
         std::fs::write(dir.join("index.json"), self.index_json(tag))?;
         Ok(())
     }
@@ -293,10 +288,7 @@ impl FixtureImage {
         }
         let (index_bytes, index_digest) = self.index(other);
         write_oci_blob(dir, &index_digest, &index_bytes)?;
-        std::fs::write(
-            dir.join("oci-layout"),
-            br#"{"imageLayoutVersion":"1.0.0"}"#,
-        )?;
+        std::fs::write(dir.join("oci-layout"), br#"{"imageLayoutVersion":"1.0.0"}"#)?;
         let mut descriptor = json!({
             "mediaType": "application/vnd.oci.image.index.v1+json",
             "digest": index_digest,

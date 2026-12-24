@@ -11,15 +11,18 @@
 //! - `oci-archive:<path>[:<tag>]`
 //! - `docker-archive:<path>[:<name>:<tag>]` (also `:@<index>`)
 //! - `tarball:<path>[:<path>...]` (read-only synthetic images)
+//! - `docker-daemon:<docker-reference>` / `docker-daemon:<image-id>` (Docker Engine API)
+//! - `sif:<path>` (read-only Singularity Image Format)
 //!
 //! The `docker://` transport is implemented elsewhere (registry client);
-//! `containers-storage:`, `docker-daemon:` and `sif:` are recognized as
-//! transports but return [`Error::Unsupported`].
+//! `containers-storage:` is recognized but returns [`Error::Unsupported`].
 
 pub mod dir;
 pub mod docker_archive;
+pub mod docker_daemon;
 pub mod oci;
 pub mod oci_archive;
+pub mod sif;
 pub mod tarball;
 
 use std::path::PathBuf;
@@ -73,6 +76,15 @@ pub struct SystemContext {
     pub override_os: Option<String>,
     pub override_arch: Option<String>,
     pub override_variant: Option<String>,
+    /// Docker daemon host for the `docker-daemon:` transport
+    /// (`unix:///var/run/docker.sock` by default, or `tcp://`, `http://`,
+    /// `https://`).
+    pub docker_daemon_host: Option<String>,
+    /// Directory containing Docker daemon TLS files (`ca.pem`, `cert.pem`,
+    /// `key.pem`).
+    pub docker_daemon_cert_path: Option<PathBuf>,
+    /// Skip TLS verification for `tcp://`/`https://` Docker daemon hosts.
+    pub docker_daemon_insecure_skip_tls_verify: bool,
 }
 
 impl Default for SystemContext {
@@ -89,6 +101,9 @@ impl Default for SystemContext {
             override_os: None,
             override_arch: None,
             override_variant: None,
+            docker_daemon_host: None,
+            docker_daemon_cert_path: None,
+            docker_daemon_insecure_skip_tls_verify: false,
         }
     }
 }
@@ -271,10 +286,53 @@ pub fn open_source(
         (Transport::Tarball, ReferenceSpec::Tarball { paths }) => {
             Ok(Box::new(tarball::open_source(reference, paths)?))
         }
+        (Transport::Sif, spec @ ReferenceSpec::Sif { .. }) => {
+            Ok(Box::new(sif::open_source(reference, spec, sys)?))
+        }
+        (Transport::DockerDaemon, spec @ ReferenceSpec::DockerDaemon { .. }) => {
+            Ok(Box::new(docker_daemon::open_source(reference, spec, sys)?))
+        }
         (transport, _) => Err(Error::Unsupported(format!(
             "transport '{transport}' is not available in the local transport implementation"
         ))),
     }
+}
+
+/// Reject manifests whose declared or transport media type is unrecognized, or
+/// where a registry/OCI descriptor media type disagrees with the manifest JSON.
+///
+/// This mirrors containers/image's manifest parsing: known OCI artifacts remain
+/// readable, but explicit unknown media types and header/body mismatches are
+/// errors rather than silently treated as image manifests.
+pub(crate) fn validate_manifest_media_type(
+    raw: &RawManifest,
+    explicit_media_type: Option<&str>,
+) -> Result<()> {
+    let explicit = explicit_media_type
+        .map(str::trim)
+        .filter(|media_type| !media_type.is_empty());
+    let explicit_normalized = match explicit {
+        Some(media_type) => Some(
+            crate::manifest::normalize_media_type(media_type)
+                .ok_or_else(|| Error::UnsupportedManifestType(format!("{media_type:?}")))?,
+        ),
+        None => None,
+    };
+    let body_normalized = match raw.value.get("mediaType").and_then(|value| value.as_str()) {
+        Some(media_type) => Some(
+            crate::manifest::normalize_media_type(media_type)
+                .ok_or_else(|| Error::UnsupportedManifestType(format!("{media_type:?}")))?,
+        ),
+        None => None,
+    };
+    if let (Some(explicit), Some(body)) = (explicit_normalized, body_normalized)
+        && explicit != body
+    {
+        return Err(Error::InvalidManifest(format!(
+            "manifest media type mismatch: expected {explicit:?}, manifest declares {body:?}"
+        )));
+    }
+    Ok(())
 }
 
 /// Parse an image reference and open its local source.
@@ -302,6 +360,12 @@ pub fn open_destination(
         (Transport::DockerArchive, spec @ ReferenceSpec::DockerArchive { .. }) => Ok(Box::new(
             docker_archive::open_destination(reference, spec, sys)?,
         )),
+        (Transport::DockerDaemon, spec @ ReferenceSpec::DockerDaemon { .. }) => Ok(Box::new(
+            docker_daemon::open_destination(reference, spec, sys)?,
+        )),
+        (Transport::Sif, spec @ ReferenceSpec::Sif { .. }) => {
+            sif::open_destination(reference, spec, sys)
+        }
         (Transport::Tarball, _) => Err(Error::Unsupported(
             "tarball: transport does not support writing images".into(),
         )),
@@ -345,6 +409,12 @@ pub fn delete_image(reference: &ImageReference, sys: &SystemContext) -> Result<(
         )),
         (Transport::Tarball, _) => Err(Error::Unsupported(
             "Deleting images not implemented for tarball: images".into(),
+        )),
+        (Transport::DockerDaemon, _) => Err(Error::Unsupported(
+            "Deleting images not implemented for docker-daemon: images".into(),
+        )),
+        (Transport::Sif, _) => Err(Error::Unsupported(
+            "Deleting images not implemented for sif: images".into(),
         )),
         (transport, _) => Err(Error::Unsupported(format!(
             "Deleting images not implemented for {transport}: images"

@@ -12,9 +12,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use reqwest::header::{
-    ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, LOCATION, WWW_AUTHENTICATE,
-};
+use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, LOCATION, WWW_AUTHENTICATE};
 use reqwest::{Client, Method, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -245,9 +243,10 @@ fn api_host(canonical_registry: &str) -> &str {
 
 fn split_registry(input: &str) -> (&str, &str) {
     if let Some((first, rest)) = input.split_once('/')
-        && (first.contains('.') || first.contains(':') || first.eq_ignore_ascii_case("localhost")) {
-            return (first, rest);
-        }
+        && (first.contains('.') || first.contains(':') || first.eq_ignore_ascii_case("localhost"))
+    {
+        return (first, rest);
+    }
     ("docker.io", input)
 }
 
@@ -317,14 +316,14 @@ impl RegistryApiError {
         }
         self.errors
             .iter()
-            .map(|error| {
-                match (error.code.is_empty(), error.message.is_empty()) {
+            .map(
+                |error| match (error.code.is_empty(), error.message.is_empty()) {
                     (false, false) => format!("{}: {}", error.code, error.message),
                     (false, true) => error.code.clone(),
                     (true, false) => error.message.clone(),
                     (true, true) => format!("HTTP status {}", self.status),
-                }
-            })
+                },
+            )
             .collect::<Vec<_>>()
             .join("; ")
     }
@@ -384,10 +383,11 @@ impl RegistryError {
         }
     }
 
-    /// Returns the HTTP status code for API errors.
+    /// Returns the HTTP status code for API and authentication errors.
     pub fn status_code(&self) -> Option<u16> {
         match self {
             Self::Api(error) => Some(error.status),
+            Self::Unauthorized(_) => Some(401),
             _ => None,
         }
     }
@@ -515,7 +515,9 @@ impl RegistryClient {
 
         let version = env!("CARGO_PKG_VERSION");
         let user_agent = match config.user_agent_prefix.as_deref() {
-            Some(prefix) if !prefix.trim().is_empty() => format!("{} scry/{version}", prefix.trim()),
+            Some(prefix) if !prefix.trim().is_empty() => {
+                format!("{} scry/{version}", prefix.trim())
+            }
             _ => format!("scry/{version}"),
         };
 
@@ -524,9 +526,10 @@ impl RegistryClient {
             .danger_accept_invalid_certs(!config.tls_verify);
 
         if let Some(timeout) = config.timeout
-            && !timeout.is_zero() {
-                builder = builder.timeout(timeout).connect_timeout(timeout);
-            }
+            && !timeout.is_zero()
+        {
+            builder = builder.timeout(timeout).connect_timeout(timeout);
+        }
 
         let tls_details = match config.tls_details.as_deref() {
             Some(path) => Some(
@@ -535,17 +538,18 @@ impl RegistryClient {
             None => None,
         };
         if let Some(details) = tls_details
-            && let Some(min_version) = details.min_version.as_deref() {
-                match min_version {
-                    "1.2" => builder = builder.min_tls_version(reqwest::tls::Version::TLS_1_2),
-                    "1.3" => builder = builder.min_tls_version(reqwest::tls::Version::TLS_1_3),
-                    // Older versions are unsupported by rustls; ignore them
-                    // gracefully as required for tls-details.
-                    _ => {}
-                }
+            && let Some(min_version) = details.min_version.as_deref()
+        {
+            match min_version {
+                "1.2" => builder = builder.min_tls_version(reqwest::tls::Version::TLS_1_2),
+                "1.3" => builder = builder.min_tls_version(reqwest::tls::Version::TLS_1_3),
+                // Older versions are unsupported by rustls; ignore them
+                // gracefully as required for tls-details.
+                _ => {}
             }
-            // cipherSuites and namedGroups are accepted and ignored by the
-            // reqwest/rustls backend for now.
+        }
+        // cipherSuites and namedGroups are accepted and ignored by the
+        // reqwest/rustls backend for now.
 
         if let Some(cert_dir) = &config.cert_dir {
             builder = apply_cert_dir(builder, cert_dir)?;
@@ -692,13 +696,7 @@ impl RegistryClient {
         };
         let headers = vec![(ACCEPT.as_str().to_string(), accept_header)];
         let response = self
-            .send_request(
-                Method::GET,
-                &url,
-                Some((repository, "pull")),
-                headers,
-                None,
-            )
+            .send_request(Method::GET, &url, Some((repository, "pull")), headers, None)
             .await?;
         if response.status() != StatusCode::OK {
             return Err(self.response_error(response).await);
@@ -767,11 +765,7 @@ impl RegistryClient {
     }
 
     /// Downloads a blob as raw bytes.
-    pub async fn get_blob(
-        &self,
-        repository: &str,
-        digest: &str,
-    ) -> Result<Vec<u8>, RegistryError> {
+    pub async fn get_blob(&self, repository: &str, digest: &str) -> Result<Vec<u8>, RegistryError> {
         self.get_blob_inner(repository, digest, false).await
     }
 
@@ -821,11 +815,7 @@ impl RegistryClient {
     }
 
     /// Checks whether a blob exists using HEAD.
-    pub async fn head_blob(
-        &self,
-        repository: &str,
-        digest: &str,
-    ) -> Result<bool, RegistryError> {
+    pub async fn head_blob(&self, repository: &str, digest: &str) -> Result<bool, RegistryError> {
         let path = format!("/v2/{repository}/blobs/{digest}");
         let url = self.api_url(&path).await?;
         let response = self
@@ -846,20 +836,14 @@ impl RegistryClient {
 
     /// Alias for [`RegistryClient::head_blob`] returning whether the blob
     /// already exists in the repository.
-    pub async fn blob_exists(
-        &self,
-        repository: &str,
-        digest: &str,
-    ) -> Result<bool, RegistryError> {
+    pub async fn blob_exists(&self, repository: &str, digest: &str) -> Result<bool, RegistryError> {
         self.head_blob(repository, digest).await
     }
 
     /// Lists all tags in a repository, following `Link: <...>; rel="next"`
     /// pagination headers.
     pub async fn list_tags(&self, repository: &str) -> Result<Vec<String>, RegistryError> {
-        let mut next_url = self
-            .api_url(&format!("/v2/{repository}/tags/list"))
-            .await?;
+        let mut next_url = self.api_url(&format!("/v2/{repository}/tags/list")).await?;
         let mut all_tags = Vec::new();
         let mut pages = 0usize;
         loop {
@@ -921,13 +905,7 @@ impl RegistryClient {
             DOCKER_MANIFEST_V2_MEDIA_TYPE.to_string(),
         )];
         let response = self
-            .send_request(
-                Method::DELETE,
-                &url,
-                Some((repository, "*")),
-                headers,
-                None,
-            )
+            .send_request(Method::DELETE, &url, Some((repository, "*")), headers, None)
             .await?;
         match response.status().as_u16() {
             200 | 202 | 204 => Ok(()),
@@ -969,7 +947,9 @@ impl RegistryClient {
             return Err(self.response_error(response).await);
         }
         let location = header_string(response.headers(), LOCATION.as_str()).ok_or_else(|| {
-            RegistryError::InvalidResponse("blob upload response missing Location header".to_string())
+            RegistryError::InvalidResponse(
+                "blob upload response missing Location header".to_string(),
+            )
         })?;
         let mut upload_location = resolve_location(&upload_url, &location)?;
 
@@ -1071,10 +1051,7 @@ impl RegistryClient {
         }
         let path = format!("/v2/{repository}/manifests/{reference}");
         let url = self.api_url(&path).await?;
-        let headers = vec![(
-            CONTENT_TYPE.as_str().to_string(),
-            media_type.to_string(),
-        )];
+        let headers = vec![(CONTENT_TYPE.as_str().to_string(), media_type.to_string())];
         let response = self
             .send_request(
                 Method::PUT,
@@ -1118,21 +1095,32 @@ impl RegistryClient {
     }
 
     fn token_cache_key(challenge: &Challenge, scopes: &[String]) -> String {
-        let realm = challenge.params.get("realm").map(String::as_str).unwrap_or("");
-        let service = challenge.params.get("service").map(String::as_str).unwrap_or("");
+        let realm = challenge
+            .params
+            .get("realm")
+            .map(String::as_str)
+            .unwrap_or("");
+        let service = challenge
+            .params
+            .get("service")
+            .map(String::as_str)
+            .unwrap_or("");
         format!("{realm}|{service}|{}", scopes.join(" "))
     }
 
     fn combined_scopes(challenge: &Challenge, scope: Option<&str>) -> Vec<String> {
         let mut scopes = Vec::new();
         if let Some(scope) = scope
-            && !scope.is_empty() {
-                scopes.push(scope.to_string());
-            }
+            && !scope.is_empty()
+        {
+            scopes.push(scope.to_string());
+        }
         if let Some(header_scope) = challenge.params.get("scope")
-            && !header_scope.is_empty() && !scopes.iter().any(|item| item == header_scope) {
-                scopes.push(header_scope.clone());
-            }
+            && !header_scope.is_empty()
+            && !scopes.iter().any(|item| item == header_scope)
+        {
+            scopes.push(header_scope.clone());
+        }
         scopes
     }
 
@@ -1178,9 +1166,10 @@ impl RegistryClient {
 
         let mut challenges = parse_www_authenticate_headers(response.headers());
         if challenges.is_empty()
-            && let Some(cached) = self.inner.challenge.lock().await.clone() {
-                challenges.push(cached);
-            }
+            && let Some(cached) = self.inner.challenge.lock().await.clone()
+        {
+            challenges.push(cached);
+        }
         let challenge = select_challenge(&challenges, self.has_credentials());
         let Some(challenge) = challenge else {
             return Err(self.response_error(response).await);
@@ -1203,11 +1192,7 @@ impl RegistryClient {
                 // If a cached token was rejected, force a fresh token.
                 let force_refresh = used_preemptive;
                 let token = self
-                    .obtain_bearer_token(
-                        &challenge,
-                        scope_string.as_deref(),
-                        force_refresh,
-                    )
+                    .obtain_bearer_token(&challenge, scope_string.as_deref(), force_refresh)
                     .await
                     .map_err(|error| match error {
                         RegistryError::Api(api_error) if api_error.status == 401 => {
@@ -1299,10 +1284,9 @@ impl RegistryClient {
         let scopes = Self::combined_scopes(challenge, scope);
         let cache_key = Self::token_cache_key(challenge, &scopes);
 
-        if !force_refresh
-            && let Some(cached) = self.cached_token(challenge, scope).await {
-                return Ok(cached);
-            }
+        if !force_refresh && let Some(cached) = self.cached_token(challenge, scope).await {
+            return Ok(cached);
+        }
 
         let credentials = self.inner.config.auth.as_ref();
         let identity_token = credentials
@@ -1334,14 +1318,16 @@ impl RegistryClient {
                 Some(body.into_bytes()),
             )
         } else {
-            let mut url = reqwest::Url::parse(realm)
-                .map_err(|error| RegistryError::InvalidResponse(format!("invalid token realm {realm:?}: {error}")))?;
+            let mut url = reqwest::Url::parse(realm).map_err(|error| {
+                RegistryError::InvalidResponse(format!("invalid token realm {realm:?}: {error}"))
+            })?;
             {
                 let mut query = url.query_pairs_mut();
                 if let Some(credentials) = credentials
-                    && !credentials.username.is_empty() {
-                        query.append_pair("account", &credentials.username);
-                    }
+                    && !credentials.username.is_empty()
+                {
+                    query.append_pair("account", &credentials.username);
+                }
                 if !service.is_empty() {
                     query.append_pair("service", service);
                 }
@@ -1351,16 +1337,16 @@ impl RegistryClient {
             }
             let mut headers = Vec::new();
             if let Some(credentials) = credentials
-                && !credentials.username.is_empty() && !credentials.password.is_empty() {
-                    let encoded = BASE64.encode(format!(
-                        "{}:{}",
-                        credentials.username, credentials.password
-                    ));
-                    headers.push((
-                        AUTHORIZATION.as_str().to_string(),
-                        format!("Basic {encoded}"),
-                    ));
-                }
+                && !credentials.username.is_empty()
+                && !credentials.password.is_empty()
+            {
+                let encoded =
+                    BASE64.encode(format!("{}:{}", credentials.username, credentials.password));
+                headers.push((
+                    AUTHORIZATION.as_str().to_string(),
+                    format!("Basic {encoded}"),
+                ));
+            }
             (Method::GET, url.to_string(), headers, None)
         };
 
@@ -1380,8 +1366,9 @@ impl RegistryClient {
             return Err(RegistryError::Api(api_error));
         }
 
-        let token_response: TokenResponse = serde_json::from_slice(&body)
-            .map_err(|error| RegistryError::InvalidResponse(format!("decoding bearer token: {error}")))?;
+        let token_response: TokenResponse = serde_json::from_slice(&body).map_err(|error| {
+            RegistryError::InvalidResponse(format!("decoding bearer token: {error}"))
+        })?;
         let token = token_response
             .token
             .filter(|token| !token.is_empty())
@@ -1548,10 +1535,9 @@ fn select_challenge(challenges: &[Challenge], has_credentials: bool) -> Option<C
         }
     }
     for challenge in challenges {
-        if challenge.scheme == "basic"
-            && (has_credentials || challenges.len() == 1) {
-                return Some(challenge.clone());
-            }
+        if challenge.scheme == "basic" && (has_credentials || challenges.len() == 1) {
+            return Some(challenge.clone());
+        }
     }
     challenges
         .iter()
@@ -1758,9 +1744,7 @@ fn resolve_location(current: &str, location: &str) -> Result<reqwest::Url, Regis
         RegistryError::InvalidResponse(format!("invalid request URL {current:?}: {error}"))
     })?;
     base.join(location).map_err(|error| {
-        RegistryError::InvalidResponse(format!(
-            "invalid upload location {location:?}: {error}"
-        ))
+        RegistryError::InvalidResponse(format!("invalid upload location {location:?}: {error}"))
     })
 }
 

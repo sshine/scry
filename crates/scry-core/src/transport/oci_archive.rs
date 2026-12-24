@@ -26,9 +26,7 @@ use super::oci::{
     add_manifest_descriptor, blob_rel_path, ensure_oci_manifest, index_to_bytes, read_index_bytes,
     select_descriptor,
 };
-use super::{
-    DesiredCompression, ImageDestination, ImageSource, SystemContext, verify_blob_digest,
-};
+use super::{DesiredCompression, ImageDestination, ImageSource, SystemContext, verify_blob_digest};
 
 fn normalize_tar_path(name: &std::path::Path) -> String {
     let s = name.to_string_lossy();
@@ -54,20 +52,22 @@ fn read_tar_entries(path: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
     };
     let mut entries = BTreeMap::new();
     let mut archive = tar::Archive::new(Cursor::new(bytes));
-    for entry in archive.entries().map_err(|e| {
-        Error::Other(format!("reading tar archive {:?}: {e}", path.display()))
-    })? {
-        let mut entry = entry.map_err(|e| {
-            Error::Other(format!("reading tar archive {:?}: {e}", path.display()))
-        })?;
+    for entry in archive
+        .entries()
+        .map_err(|e| Error::Other(format!("reading tar archive {:?}: {e}", path.display())))?
+    {
+        let mut entry = entry
+            .map_err(|e| Error::Other(format!("reading tar archive {:?}: {e}", path.display())))?;
         let header = entry.header();
         let entry_type = header.entry_type();
         if !entry_type.is_file() {
             continue;
         }
-        let name = normalize_tar_path(&entry.path().map_err(|e| {
-            Error::Other(format!("reading tar entry path: {e}"))
-        })?);
+        let name = normalize_tar_path(
+            &entry
+                .path()
+                .map_err(|e| Error::Other(format!("reading tar entry path: {e}")))?,
+        );
         let mut data = Vec::new();
         std::io::Read::read_to_end(&mut entry, &mut data)
             .map_err(|e| Error::Other(format!("reading tar entry {name:?}: {e}")))?;
@@ -80,14 +80,11 @@ fn entry_blob_path(digest: &Digest) -> String {
     blob_rel_path(digest).to_string_lossy().replace('\\', "/")
 }
 
-fn read_entry_blob(
-    entries: &BTreeMap<String, Vec<u8>>,
-    digest: &Digest,
-) -> Result<Vec<u8>> {
+fn read_entry_blob(entries: &BTreeMap<String, Vec<u8>>, digest: &Digest) -> Result<Vec<u8>> {
     let key = entry_blob_path(digest);
-    let data = entries.get(&key).ok_or_else(|| {
-        Error::BlobNotFound(format!("blob {digest} not found in OCI archive"))
-    })?;
+    let data = entries
+        .get(&key)
+        .ok_or_else(|| Error::BlobNotFound(format!("blob {digest} not found in OCI archive")))?;
     verify_blob_digest(digest, data)?;
     Ok(data.clone())
 }
@@ -170,16 +167,13 @@ pub struct OciArchiveDestination {
     blobs: BTreeMap<Digest, Vec<u8>>,
     index: ImageIndex,
     desired: DesiredCompression,
+    preserve_digests: bool,
 }
 
 impl OciArchiveDestination {
     /// Create a new archive destination (always starts a fresh layout,
     /// matching skopeo, which overwrites the archive on commit).
-    pub fn open(
-        reference: ImageReference,
-        path: &Path,
-        sys: &SystemContext,
-    ) -> Result<Self> {
+    pub fn open(reference: ImageReference, path: &Path, sys: &SystemContext) -> Result<Self> {
         let tag = match reference.spec() {
             ReferenceSpec::OciArchive { tag, .. } => tag.clone(),
             _ => None,
@@ -196,15 +190,13 @@ impl OciArchiveDestination {
             blobs: BTreeMap::new(),
             index: ImageIndex::new_oci(Vec::new()),
             desired,
+            preserve_digests: sys.preserve_digests,
         })
     }
 
     fn write_tar(&self) -> Result<()> {
         let file = File::create(&self.path).map_err(|e| {
-            Error::Other(format!(
-                "creating tar file {:?}: {e}",
-                self.path.display()
-            ))
+            Error::Other(format!("creating tar file {:?}: {e}", self.path.display()))
         })?;
         let mut builder = tar::Builder::new(file);
 
@@ -269,7 +261,16 @@ impl ImageDestination for OciArchiveDestination {
     }
 
     fn supported_manifest_types(&self) -> &'static [&'static str] {
-        &[OCI_MANIFEST_MEDIA_TYPE, OCI_INDEX_MEDIA_TYPE]
+        if self.preserve_digests {
+            &[
+                OCI_MANIFEST_MEDIA_TYPE,
+                OCI_INDEX_MEDIA_TYPE,
+                crate::manifest::DOCKER_V2_MANIFEST_MEDIA_TYPE,
+                crate::manifest::DOCKER_V2_LIST_MEDIA_TYPE,
+            ]
+        } else {
+            &[OCI_MANIFEST_MEDIA_TYPE, OCI_INDEX_MEDIA_TYPE]
+        }
     }
 
     fn desired_layer_compression(&self) -> DesiredCompression {
@@ -288,7 +289,11 @@ impl ImageDestination for OciArchiveDestination {
     }
 
     async fn put_manifest(&mut self, manifest: &RawManifest) -> Result<()> {
-        let manifest = ensure_oci_manifest(manifest)?;
+        let manifest = if self.preserve_digests {
+            manifest.clone()
+        } else {
+            ensure_oci_manifest(manifest)?
+        };
         let digest = manifest.digest()?;
         let media_type = manifest.media_type.clone();
         let size = manifest.bytes.len() as i64;
@@ -304,12 +309,30 @@ impl ImageDestination for OciArchiveDestination {
         Ok(())
     }
 
+    async fn put_signatures(
+        &mut self,
+        _instance: Option<&Digest>,
+        signatures: &[Vec<u8>],
+    ) -> Result<()> {
+        if signatures.is_empty() {
+            Ok(())
+        } else {
+            Err(Error::Unsupported(
+                "Pushing signatures for OCI images is not supported".into(),
+            ))
+        }
+    }
+
     async fn put_manifest_instance(
         &mut self,
         digest: &Digest,
         manifest: &RawManifest,
     ) -> Result<()> {
-        let manifest = ensure_oci_manifest(manifest)?;
+        let manifest = if self.preserve_digests {
+            manifest.clone()
+        } else {
+            ensure_oci_manifest(manifest)?
+        };
         digest.verify(&manifest.bytes)?;
         self.blobs.insert(digest.clone(), manifest.bytes.clone());
         Ok(())

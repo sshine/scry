@@ -24,9 +24,7 @@ use crate::error::{Error, Result};
 use crate::manifest::RawManifest;
 use crate::reference::ImageReference;
 
-use super::{
-    DesiredCompression, ImageDestination, ImageSource, SystemContext, verify_blob_digest,
-};
+use super::{DesiredCompression, ImageDestination, ImageSource, SystemContext, verify_blob_digest};
 
 /// Version file written when all digests are sha256.
 pub const DIR_VERSION_SHA256: &str = "Directory Transport Version: 1.1\n";
@@ -79,10 +77,25 @@ fn manifest_instance_path(dir: &Path, digest: &Digest) -> PathBuf {
     dir.join(filename)
 }
 
+/// Signature blob path: `signature-N` for primary images,
+/// `<hex>.signature-N` (or `<algo>-<hex>.signature-N`) for instances.
+fn signature_path(dir: &Path, index: usize, instance: Option<&Digest>) -> PathBuf {
+    let number = index + 1;
+    match instance {
+        Some(digest) => {
+            let prefix = match digest.algorithm() {
+                Algorithm::Sha256 => digest.hex().to_string(),
+                algo => format!("{algo}-{}", digest.hex()),
+            };
+            dir.join(format!("{prefix}.signature-{number}"))
+        }
+        None => dir.join(format!("signature-{number}")),
+    }
+}
+
 fn read_manifest_file(path: &Path) -> Result<RawManifest> {
-    let bytes = fs::read(path).map_err(|e| {
-        Error::Other(format!("open {}: {e}", path.display()))
-    })?;
+    let bytes =
+        fs::read(path).map_err(|e| Error::Other(format!("open {}: {e}", path.display())))?;
     RawManifest::new(bytes, None)
 }
 
@@ -174,6 +187,26 @@ impl ImageSource for DirSource {
         verify_blob_digest(digest, &data)?;
         Ok(data)
     }
+
+    async fn signatures(&self, instance: Option<&Digest>) -> Result<Vec<Vec<u8>>> {
+        let mut signatures = Vec::new();
+        let mut index = 0;
+        loop {
+            let path = signature_path(&self.path, index, instance);
+            match fs::read(&path) {
+                Ok(sig) => signatures.push(sig),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                Err(e) => {
+                    return Err(Error::Other(format!(
+                        "reading signature {}: {e}",
+                        path.display()
+                    )));
+                }
+            }
+            index += 1;
+        }
+        Ok(signatures)
+    }
 }
 
 /// Open a `dir:` source.
@@ -192,11 +225,7 @@ pub struct DirDestination {
 impl DirDestination {
     /// Create/open a destination dir, validating or clearing an existing dir
     /// transport directory just like skopeo.
-    pub fn open(
-        reference: ImageReference,
-        path: &Path,
-        sys: &SystemContext,
-    ) -> Result<Self> {
+    pub fn open(reference: ImageReference, path: &Path, sys: &SystemContext) -> Result<Self> {
         let desired = if sys.dir_force_compress {
             if sys.dir_force_decompress {
                 return Err(Error::Other(
@@ -256,12 +285,8 @@ impl DirDestination {
                 }
             }
         } else {
-            fs::create_dir_all(path).map_err(|e| {
-                Error::Other(format!(
-                    "unable to create directory {:?}: {e}",
-                    path
-                ))
-            })?;
+            fs::create_dir_all(path)
+                .map_err(|e| Error::Other(format!("unable to create directory {:?}: {e}", path)))?;
         }
 
         Ok(Self {
@@ -304,17 +329,33 @@ impl ImageDestination for DirDestination {
             self.uses_non_sha256 = true;
         }
         let path = blob_path(&self.path, digest);
-        fs::write(&path, data).map_err(|e| {
-            Error::Other(format!("writing blob {}: {e}", path.display()))
-        })?;
+        fs::write(&path, data)
+            .map_err(|e| Error::Other(format!("writing blob {}: {e}", path.display())))?;
         Ok(())
     }
 
     async fn put_manifest(&mut self, manifest: &RawManifest) -> Result<()> {
         let path = self.path.join("manifest.json");
-        fs::write(&path, &manifest.bytes).map_err(|e| {
-            Error::Other(format!("writing manifest {}: {e}", path.display()))
-        })?;
+        fs::write(&path, &manifest.bytes)
+            .map_err(|e| Error::Other(format!("writing manifest {}: {e}", path.display())))?;
+        Ok(())
+    }
+
+    async fn put_signatures(
+        &mut self,
+        instance: Option<&Digest>,
+        signatures: &[Vec<u8>],
+    ) -> Result<()> {
+        for (index, signature) in signatures.iter().enumerate() {
+            if let Some(digest) = instance
+                && digest.algorithm() != Algorithm::Sha256
+            {
+                self.uses_non_sha256 = true;
+            }
+            let path = signature_path(&self.path, index, instance);
+            fs::write(&path, signature)
+                .map_err(|e| Error::Other(format!("writing signature {}: {e}", path.display())))?;
+        }
         Ok(())
     }
 
@@ -328,9 +369,8 @@ impl ImageDestination for DirDestination {
             self.uses_non_sha256 = true;
         }
         let path = manifest_instance_path(&self.path, digest);
-        fs::write(&path, &manifest.bytes).map_err(|e| {
-            Error::Other(format!("writing manifest {}: {e}", path.display()))
-        })?;
+        fs::write(&path, &manifest.bytes)
+            .map_err(|e| Error::Other(format!("writing manifest {}: {e}", path.display())))?;
         Ok(())
     }
 
@@ -341,12 +381,8 @@ impl ImageDestination for DirDestination {
             DirVersion::V1_1
         };
         let version_path = self.path.join("version");
-        fs::write(&version_path, version.as_str()).map_err(|e| {
-            Error::Other(format!(
-                "writing version file {:?}: {e}",
-                version_path
-            ))
-        })?;
+        fs::write(&version_path, version.as_str())
+            .map_err(|e| Error::Other(format!("writing version file {:?}: {e}", version_path)))?;
         Ok(())
     }
 }

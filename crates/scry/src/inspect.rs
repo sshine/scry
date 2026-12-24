@@ -142,50 +142,93 @@ fn annotation_map(value: &Value) -> Option<BTreeMap<String, String>> {
     }
 }
 
-pub fn json_pretty<T: Serialize>(value: &T) -> CliResult<String> {
-    let mut s = serde_json::to_string_pretty(value)
+fn to_pretty_4<T: Serialize>(value: &T) -> CliResult<String> {
+    let mut buf = Vec::new();
+    let formatter = serde_json::ser::PrettyFormatter::with_indent(b"    ");
+    let mut serializer = serde_json::Serializer::with_formatter(&mut buf, formatter);
+    value
+        .serialize(&mut serializer)
+        .map_err(|e| CliError::new(format!("marshaling JSON: {e}")))?;
+    let mut s = String::from_utf8(buf)
         .map_err(|e| CliError::new(format!("marshaling JSON: {e}")))?;
     s.push('\n');
     Ok(s)
 }
 
+pub fn json_pretty<T: Serialize>(value: &T) -> CliResult<String> {
+    to_pretty_4(value)
+}
+
 /// Render an OCI/Docker image config in skopeo's `inspect --config` layout.
 pub fn pretty_config(config_bytes: &[u8]) -> CliResult<String> {
-    let value: Value = serde_json::from_slice(config_bytes)
+    let canonical = scry_core::copy::canonicalize_config(config_bytes)
         .map_err(|e| CliError::new(format!("reading configuration blob: {e}")))?;
-    // `serde_json::Value` preserves source key order only with preserve_order;
-    // construct the canonical OCI field order explicitly.
-    let mut out = serde_json::Map::new();
-    for key in [
-        "created",
-        "author",
-        "architecture",
-        "os",
-        "os.version",
-        "os.features",
-        "variant",
-        "config",
-        "rootfs",
-        "history",
-    ] {
-        if let Some(v) = value.get(key) {
-            if v.is_null() {
-                continue;
-            }
-            if key == "author" && v.as_str() == Some("") {
-                continue;
-            }
-            if key == "os.features" && v.as_array().is_some_and(Vec::is_empty) {
-                continue;
-            }
-            if key == "history" && v.as_array().is_some_and(Vec::is_empty) {
-                continue;
-            }
-            out.insert(key.to_string(), v.clone());
-        }
-    }
-    let mut s = serde_json::to_string_pretty(&Value::Object(out))
-        .map_err(|e| CliError::new(format!("marshaling JSON: {e}")))?;
-    s.push('\n');
-    Ok(s)
+    let value: Value = serde_json::from_slice(&canonical)
+        .map_err(|e| CliError::new(format!("reading configuration blob: {e}")))?;
+    to_pretty_4(&value)
+}
+
+/// Build the template data shape for `inspect` output. Unlike JSON output,
+/// Go templates can still reference omitted fields such as Name/Tag; they
+/// simply render as the zero value.
+pub fn inspect_template_value(output: &InspectOutput) -> CliResult<Value> {
+    let mut map = serde_json::Map::new();
+    map.insert("Name".into(), Value::String(output.name.clone()));
+    map.insert("Tag".into(), Value::String(output.tag.clone()));
+    map.insert("Digest".into(), Value::String(output.digest.clone()));
+    map.insert(
+        "RepoTags".into(),
+        serde_json::to_value(&output.repo_tags)
+            .map_err(|e| CliError::new(format!("marshaling JSON: {e}")))?,
+    );
+    map.insert(
+        "Created".into(),
+        output
+            .created
+            .clone()
+            .map(Value::String)
+            .unwrap_or(Value::Null),
+    );
+    map.insert(
+        "DockerVersion".into(),
+        Value::String(output.docker_version.clone()),
+    );
+    map.insert(
+        "Labels".into(),
+        output
+            .labels
+            .as_ref()
+            .map(|labels| {
+                serde_json::to_value(labels)
+                    .unwrap_or_else(|_| Value::Object(serde_json::Map::new()))
+            })
+            .unwrap_or(Value::Null),
+    );
+    map.insert(
+        "Architecture".into(),
+        Value::String(output.architecture.clone()),
+    );
+    map.insert("Os".into(), Value::String(output.os.clone()));
+    map.insert(
+        "Layers".into(),
+        serde_json::to_value(&output.layers)
+            .map_err(|e| CliError::new(format!("marshaling JSON: {e}")))?,
+    );
+    map.insert(
+        "LayersData".into(),
+        serde_json::to_value(&output.layers_data)
+            .map_err(|e| CliError::new(format!("marshaling JSON: {e}")))?,
+    );
+    map.insert(
+        "Env".into(),
+        output
+            .env
+            .as_ref()
+            .map(|env| {
+                serde_json::to_value(env)
+                    .unwrap_or_else(|_| Value::Array(Vec::new()))
+            })
+            .unwrap_or(Value::Null),
+    );
+    Ok(Value::Object(map))
 }

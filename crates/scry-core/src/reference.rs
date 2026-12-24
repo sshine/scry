@@ -126,9 +126,7 @@ impl DockerReference {
                     )));
                 }
                 let digest = Digest::parse(digest_str).map_err(|e| {
-                    Error::InvalidReference(format!(
-                        "invalid Docker reference {input:?}: {e}"
-                    ))
+                    Error::InvalidReference(format!("invalid Docker reference {input:?}: {e}"))
                 })?;
                 (name_tag, Some(digest))
             }
@@ -238,7 +236,9 @@ impl DockerReference {
 
     /// Format as `name:tag`, ignoring any digest. Returns `None` if untagged.
     pub fn name_with_tag(&self) -> Option<String> {
-        self.tag.as_ref().map(|tag| format!("{}:{}", self.name(), tag))
+        self.tag
+            .as_ref()
+            .map(|tag| format!("{}:{}", self.name(), tag))
     }
 }
 
@@ -401,10 +401,9 @@ fn validate_oci_image_name(image: &str) -> Result<()> {
                 "invalid OCI image name {image:?}"
             )));
         }
-        if !bytes
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b':' | b'@' | b'+'))
-        {
+        if !bytes.iter().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b':' | b'@' | b'+')
+        }) {
             return Err(Error::InvalidReference(format!(
                 "invalid OCI image name {image:?}"
             )));
@@ -595,7 +594,7 @@ impl ImageReference {
                 if let Some(i) = index {
                     s.push_str(&format!(":@{i}"));
                 } else if let Some(r) = reference {
-                    s.push_str(&format!("::{r}"));
+                    s.push_str(&format!(":{r}"));
                 }
                 s
             }
@@ -652,9 +651,7 @@ fn parse_oci_like(rest: &str, archive: bool) -> Result<ReferenceSpec> {
         if !archive {
             if let Some(idx) = tag_part.strip_prefix('@') {
                 let parsed: usize = idx.parse().map_err(|_| {
-                    Error::InvalidReference(format!(
-                        "Invalid source index @{idx}: not an integer"
-                    ))
+                    Error::InvalidReference(format!("Invalid source index @{idx}: not an integer"))
                 })?;
                 index = Some(parsed);
             } else if !tag_part.is_empty() {
@@ -695,9 +692,7 @@ fn parse_docker_archive(rest: &str) -> Result<ReferenceSpec> {
     if let Some(tag_or_index) = tag_or_index {
         if let Some(idx) = tag_or_index.strip_prefix('@') {
             let parsed: usize = idx.parse().map_err(|_| {
-                Error::InvalidReference(format!(
-                    "Invalid source index @{idx}: not an integer"
-                ))
+                Error::InvalidReference(format!("Invalid source index @{idx}: not an integer"))
             })?;
             index = Some(parsed);
         } else if tag_or_index.is_empty() {
@@ -708,8 +703,8 @@ fn parse_docker_archive(rest: &str) -> Result<ReferenceSpec> {
             let parsed = DockerReference::parse(tag_or_index)?;
             if let Some(digest) = parsed.digest() {
                 return Err(Error::InvalidReference(format!(
-                    "docker-archive doesn't support digest references: {}",
-                    format_args!("{}@{digest}", parsed.name())
+                    "docker-archive doesn't support digest references: {}@{digest}",
+                    parsed.name()
                 )));
             }
             reference = Some(parsed);
@@ -750,10 +745,7 @@ mod tests {
             norm("docker.io/library/alpine:3.20"),
             "docker.io/library/alpine:3.20"
         );
-        assert_eq!(
-            norm("docker.io/alpine"),
-            "docker.io/library/alpine:latest"
-        );
+        assert_eq!(norm("docker.io/alpine"), "docker.io/library/alpine:latest");
         assert_eq!(
             norm("index.docker.io/alpine"),
             "docker.io/library/alpine:latest"
@@ -891,9 +883,7 @@ mod tests {
             }
         );
         let d = "sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
-        assert!(
-            ImageReference::parse(&format!("docker-archive:/tmp/a.tar:alpine@{d}")).is_err()
-        );
+        assert!(ImageReference::parse(&format!("docker-archive:/tmp/a.tar:alpine@{d}")).is_err());
     }
 
     #[test]

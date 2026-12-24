@@ -65,6 +65,10 @@ pub struct SystemContext {
     /// Additional fully-qualified tags to include in docker-archive
     /// `RepoTags`.
     pub docker_archive_additional_tags: Vec<DockerReference>,
+    /// Preserve manifest bytes and digests as-is when writing OCI layouts
+    /// (`--preserve-digests`). When false (default), OCI/OCI-archive
+    /// destinations convert Docker v2 schema 2 manifests to OCI manifests.
+    pub preserve_digests: bool,
     /// Platform overrides used when selecting a manifest list instance.
     pub override_os: Option<String>,
     pub override_arch: Option<String>,
@@ -81,6 +85,7 @@ impl Default for SystemContext {
             oci_accept_uncompressed_layers: false,
             oci_shared_blob_dir: None,
             docker_archive_additional_tags: Vec::new(),
+            preserve_digests: false,
             override_os: None,
             override_arch: None,
             override_variant: None,
@@ -133,6 +138,16 @@ pub trait ImageSource: Send + Sync {
     /// Retrieve a blob (config or layer) by digest.
     async fn blob(&self, digest: &Digest) -> Result<Vec<u8>>;
 
+    /// Retrieve stored signature blobs for the primary manifest
+    /// (`instance == None`) or a manifest-list instance.
+    ///
+    /// Transports that don't support signatures return an empty vector,
+    /// matching `containers/image`'s `GetSignaturesWithFormat`.
+    async fn signatures(&self, instance: Option<&Digest>) -> Result<Vec<Vec<u8>>> {
+        let _ = instance;
+        Ok(Vec::new())
+    }
+
     /// List tags in a repository/archive, if the transport supports it.
     ///
     /// Matching skopeo, only `docker` and `docker-archive` support tag
@@ -182,6 +197,27 @@ pub trait ImageDestination: Send + Sync {
 
     /// Store the primary manifest and any metadata derived from it.
     async fn put_manifest(&mut self, manifest: &RawManifest) -> Result<()>;
+
+    /// Store raw signature blobs for the primary manifest (`instance ==
+    /// None`) or a manifest-list instance.
+    ///
+    /// Defaults to rejecting non-empty signature sets with a clear
+    /// unsupported error; transports that store signatures override this.
+    async fn put_signatures(
+        &mut self,
+        instance: Option<&Digest>,
+        signatures: &[Vec<u8>],
+    ) -> Result<()> {
+        let _ = instance;
+        if signatures.is_empty() {
+            Ok(())
+        } else {
+            Err(Error::Unsupported(format!(
+                "Storing signatures for {} is not supported",
+                self.reference().transport()
+            )))
+        }
+    }
 
     /// Store a secondary manifest instance referenced by an index.
     ///
@@ -260,16 +296,12 @@ pub fn open_destination(
         (Transport::Oci, spec @ ReferenceSpec::Oci { .. }) => {
             Ok(Box::new(oci::open_destination(reference, spec, sys)?))
         }
-        (Transport::OciArchive, spec @ ReferenceSpec::OciArchive { .. }) => {
-            Ok(Box::new(oci_archive::open_destination(
-                reference, spec, sys,
-            )?))
-        }
-        (Transport::DockerArchive, spec @ ReferenceSpec::DockerArchive { .. }) => {
-            Ok(Box::new(docker_archive::open_destination(
-                reference, spec, sys,
-            )?))
-        }
+        (Transport::OciArchive, spec @ ReferenceSpec::OciArchive { .. }) => Ok(Box::new(
+            oci_archive::open_destination(reference, spec, sys)?,
+        )),
+        (Transport::DockerArchive, spec @ ReferenceSpec::DockerArchive { .. }) => Ok(Box::new(
+            docker_archive::open_destination(reference, spec, sys)?,
+        )),
         (Transport::Tarball, _) => Err(Error::Unsupported(
             "tarball: transport does not support writing images".into(),
         )),
@@ -280,7 +312,10 @@ pub fn open_destination(
 }
 
 /// Parse an image reference and open its local destination.
-pub fn open_destination_from_str(spec: &str, sys: &SystemContext) -> Result<Box<dyn ImageDestination>> {
+pub fn open_destination_from_str(
+    spec: &str,
+    sys: &SystemContext,
+) -> Result<Box<dyn ImageDestination>> {
     let reference = ImageReference::parse(spec)?;
     open_destination(&reference, sys)
 }
@@ -289,6 +324,10 @@ pub fn open_destination_from_str(spec: &str, sys: &SystemContext) -> Result<Box<
 ///
 /// Matching skopeo, only the `oci:` transport supports deletion. Other local
 /// transports return a clear unsupported error.
+///
+/// This is synchronous (it only manipulates local files) so CLI command
+/// handlers can call it without awaiting; [`delete_image_async`] is provided
+/// as an async convenience wrapper.
 pub fn delete_image(reference: &ImageReference, sys: &SystemContext) -> Result<()> {
     reference.ensure_supported()?;
     match (reference.transport(), reference.spec()) {
@@ -311,4 +350,9 @@ pub fn delete_image(reference: &ImageReference, sys: &SystemContext) -> Result<(
             "Deleting images not implemented for {transport}: images"
         ))),
     }
+}
+
+/// Async wrapper around [`delete_image`].
+pub async fn delete_image_async(reference: &ImageReference, sys: &SystemContext) -> Result<()> {
+    delete_image(reference, sys)
 }

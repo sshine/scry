@@ -46,11 +46,10 @@ pub fn home_dir() -> Option<PathBuf> {
 
 /// Returns `$XDG_CONFIG_HOME`, falling back to `$HOME/.config`.
 pub fn xdg_config_home() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME") {
-        if !dir.is_empty() {
+    if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME")
+        && !dir.is_empty() {
             return Some(PathBuf::from(dir));
         }
-    }
     home_dir().map(|home| home.join(".config"))
 }
 
@@ -213,11 +212,10 @@ impl RegistriesConfig {
         let mut best: Option<(&RegistryConfig, usize)> = None;
         for registry in &self.registries {
             let prefix = registry.effective_prefix();
-            if let Some(len) = ref_matching_prefix(reference, prefix) {
-                if best.is_none_or(|(_, best_len)| len > best_len) {
+            if let Some(len) = ref_matching_prefix(reference, prefix)
+                && best.is_none_or(|(_, best_len)| len > best_len) {
                     best = Some((registry, len));
                 }
-            }
         }
         best.map(|(registry, _)| registry)
     }
@@ -354,8 +352,8 @@ pub fn load_registries_conf(options: &ConfigOptions) -> Result<RegistriesConfig,
         }
     }
 
-    if options.registries_conf.is_none() && options.registries_conf_dir.is_none() {
-        if let Some(path) = std::env::var_os("CONTAINERS_REGISTRIES_CONF_OVERRIDE")
+    if options.registries_conf.is_none() && options.registries_conf_dir.is_none()
+        && let Some(path) = std::env::var_os("CONTAINERS_REGISTRIES_CONF_OVERRIDE")
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
         {
@@ -368,7 +366,6 @@ pub fn load_registries_conf(options: &ConfigOptions) -> Result<RegistriesConfig,
                 &path.display().to_string(),
             )?);
         }
-    }
 
     if config.credential_helpers.is_empty() {
         config
@@ -406,7 +403,7 @@ fn collect_dropin_files(dirs: &[PathBuf], extensions: &[&str]) -> Result<Vec<Pat
             let matches = path
                 .extension()
                 .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| extensions.iter().any(|wanted| ext == *wanted));
+                .is_some_and(|ext| extensions.contains(&ext));
             if !matches {
                 continue;
             }
@@ -462,6 +459,7 @@ enum Table {
     Root,
     Registry(usize),
     Mirror(usize, usize),
+    Ignore,
 }
 
 enum TomlValue {
@@ -579,7 +577,10 @@ impl<'a> TomlParser<'a> {
         u32::from_str_radix(text, 16).map_err(|_| "invalid unicode escape".to_string())
     }
 
-    fn parse_key(&mut self) -> String {
+    fn parse_key(&mut self) -> Result<String, String> {
+        if matches!(self.peek(), Some(b'"') | Some(b'\'')) {
+            return self.parse_string();
+        }
         let start = self.pos;
         while let Some(byte) = self.peek() {
             if byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.') {
@@ -588,7 +589,7 @@ impl<'a> TomlParser<'a> {
                 break;
             }
         }
-        self.input[start..self.pos].to_string()
+        Ok(self.input[start..self.pos].to_string())
     }
 
     fn parse_array(&mut self) -> Result<TomlValue, String> {
@@ -750,15 +751,16 @@ fn parse_registries_toml(content: &str, path: &str) -> Result<ParsedRegistries, 
                     }
                 }
                 _ => {
-                    // Unknown tables are ignored but their keys still need to
-                    // be skipped using the normal key/value parser.
-                    table = Table::Root;
+                    // Unknown tables (for example `[aliases]` from distro
+                    // short-name drop-ins) are ignored but their keys still
+                    // need to be skipped using the normal key/value parser.
+                    table = Table::Ignore;
                 }
             }
             continue;
         }
 
-        let key = parser.parse_key();
+        let key = parser.parse_key().map_err(&error)?;
         if key.is_empty() {
             return Err(error(format!(
                 "unexpected character at byte {}",
@@ -838,6 +840,7 @@ fn parse_registries_toml(content: &str, path: &str) -> Result<ParsedRegistries, 
                     }
                 }
             }
+            Table::Ignore => {}
         }
     }
 
@@ -904,13 +907,12 @@ fn validate_registry(registry: &mut RegistryConfig) -> Result<(), String> {
         if mirror.location.is_empty() {
             return Err("invalid mirror: location cannot be empty".to_string());
         }
-        if let Some(pull_from_mirror) = &mirror.pull_from_mirror {
-            if !matches!(pull_from_mirror.as_str(), "all" | "digest-only" | "tag-only") {
+        if let Some(pull_from_mirror) = &mirror.pull_from_mirror
+            && !matches!(pull_from_mirror.as_str(), "all" | "digest-only" | "tag-only") {
                 return Err(format!(
                     "invalid pull-from-mirror value {pull_from_mirror:?}: must be \"all\", \"digest-only\" or \"tag-only\""
                 ));
             }
-        }
     }
     Ok(())
 }
@@ -938,24 +940,25 @@ pub struct RegistryNamespace {
     pub use_sigstore_attachments: Option<bool>,
 }
 
+fn nonempty_option(value: &Option<String>) -> Option<&str> {
+    value
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+}
+
 impl RegistryNamespace {
     /// Returns the top-level signature storage URL for read or write access.
     pub fn signature_top_level(&self, write: bool) -> Option<&str> {
-        let pick = |value: &Option<String>| {
-            value
-                .as_deref()
-                .map(str::trim)
-                .filter(|text| !text.is_empty())
-        };
         if write {
-            if let Some(value) = pick(&self.lookaside_staging) {
+            if let Some(value) = nonempty_option(&self.lookaside_staging) {
                 return Some(value);
             }
-            if let Some(value) = pick(&self.sigstore_staging) {
+            if let Some(value) = nonempty_option(&self.sigstore_staging) {
                 return Some(value);
             }
         }
-        pick(&self.lookaside).or_else(|| pick(&self.sigstore))
+        nonempty_option(&self.lookaside).or_else(|| nonempty_option(&self.sigstore))
     }
 }
 
@@ -1025,11 +1028,10 @@ impl RegistriesDConfig {
     pub fn lookaside_top_level(&self, image_ref: &str, write: bool) -> Option<String> {
         let parsed = parse_image_ref(image_ref);
         for candidate in &parsed.policy_candidates {
-            if let Some(namespace) = self.docker.get(candidate) {
-                if let Some(top) = namespace_top_level(namespace, write) {
+            if let Some(namespace) = self.docker.get(candidate)
+                && let Some(top) = namespace_top_level(namespace, write) {
                     return Some(top);
                 }
-            }
         }
         self.default_docker
             .as_ref()
@@ -1040,11 +1042,10 @@ impl RegistriesDConfig {
     pub fn use_sigstore_attachments(&self, image_ref: &str) -> bool {
         let parsed = parse_image_ref(image_ref);
         for candidate in &parsed.policy_candidates {
-            if let Some(namespace) = self.docker.get(candidate) {
-                if let Some(flag) = namespace.use_sigstore_attachments {
+            if let Some(namespace) = self.docker.get(candidate)
+                && let Some(flag) = namespace.use_sigstore_attachments {
                     return flag;
                 }
-            }
         }
         self.default_docker
             .as_ref()
@@ -1243,11 +1244,10 @@ fn parse_image_ref(image_ref: &str) -> ParsedImageRef {
 }
 
 fn split_registry_and_path(name: &str) -> (&str, &str) {
-    if let Some((first, rest)) = name.split_once('/') {
-        if first.contains('.') || first.contains(':') || first.eq_ignore_ascii_case("localhost") {
+    if let Some((first, rest)) = name.split_once('/')
+        && (first.contains('.') || first.contains(':') || first.eq_ignore_ascii_case("localhost")) {
             return (first, rest);
         }
-    }
     ("", name)
 }
 

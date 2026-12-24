@@ -29,7 +29,10 @@ pgp.workspace = true
 sigstore.workspace = true
 josekit.workspace = true
 openssl.workspace = true
+async-trait.workspace = true
+rand = "0.10"
 
 [dev-dependencies]
 tempfile.workspace = true
 serde_json.workspace = true
+scry-test-support = { path = "../scry-test-support" }

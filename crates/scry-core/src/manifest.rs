@@ -92,10 +92,7 @@ impl ManifestKind {
 
 /// Returns true for OCI index and Docker manifest list media types.
 pub fn is_index_media_type(media_type: &str) -> bool {
-    matches!(
-        media_type,
-        OCI_INDEX_MEDIA_TYPE | DOCKER_V2_LIST_MEDIA_TYPE
-    )
+    matches!(media_type, OCI_INDEX_MEDIA_TYPE | DOCKER_V2_LIST_MEDIA_TYPE)
 }
 
 /// Strip media-type parameters and normalize known aliases.
@@ -120,16 +117,16 @@ pub fn normalize_media_type(input: &str) -> Option<String> {
 pub fn detect_media_type(bytes: &[u8]) -> Option<String> {
     let value: Value = serde_json::from_slice(bytes).ok()?;
     let obj = value.as_object()?;
-    if let Some(mt) = obj.get("mediaType").and_then(Value::as_str) {
-        if matches!(
+    if let Some(mt) = obj.get("mediaType").and_then(Value::as_str)
+        && matches!(
             mt,
             OCI_MANIFEST_MEDIA_TYPE
                 | OCI_INDEX_MEDIA_TYPE
                 | DOCKER_V2_MANIFEST_MEDIA_TYPE
                 | DOCKER_V2_LIST_MEDIA_TYPE
-        ) {
-            return Some(mt.to_string());
-        }
+        )
+    {
+        return Some(mt.to_string());
     }
     let schema_version = obj
         .get("schemaVersion")
@@ -137,9 +134,7 @@ pub fn detect_media_type(bytes: &[u8]) -> Option<String> {
         .unwrap_or_default();
     match schema_version {
         1 => {
-            let signed = obj
-                .get("signatures")
-                .is_some_and(|v| !v.is_null());
+            let signed = obj.get("signatures").is_some_and(|v| !v.is_null());
             if signed {
                 Some(DOCKER_V1_SIGNED_MANIFEST_MEDIA_TYPE.to_string())
             } else {
@@ -255,7 +250,11 @@ pub struct Platform {
     pub os: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variant: Option<String>,
-    #[serde(default, rename = "os.version", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "os.version",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub os_version: Option<String>,
     #[serde(
         default,
@@ -340,7 +339,12 @@ pub fn host_platform() -> Platform {
 // ---------------------------------------------------------------------------
 
 /// An OCI image manifest or Docker schema 2 manifest.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+///
+/// Serialization matches the field order used by `containers/image` and the
+/// OCI/Docker specs so that manifest digests are stable across implementations:
+/// OCI descriptors serialize `mediaType,digest,size` while Docker schema 2
+/// descriptors serialize `mediaType,size,digest`.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ImageManifest {
     pub schema_version: u32,
@@ -355,6 +359,110 @@ pub struct ImageManifest {
     pub subject: Option<Descriptor>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
+}
+
+/// Serializes a descriptor with Docker schema 2's field order
+/// (`mediaType,size,digest,urls,...`) instead of OCI's
+/// (`mediaType,digest,size,...`).
+struct DockerDescriptor<'a>(&'a Descriptor);
+
+impl Serialize for DockerDescriptor<'_> {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let d = self.0;
+        let extra_len = d.extra.len();
+        let has_optional = |present: bool| if present { 1 } else { 0 };
+        let len = 3
+            + has_optional(d.urls.is_some())
+            + has_optional(d.annotations.is_some())
+            + has_optional(d.platform.is_some())
+            + has_optional(d.artifact_type.is_some())
+            + has_optional(d.data.is_some())
+            + extra_len;
+        let mut map = serializer.serialize_map(Some(len))?;
+        map.serialize_entry("mediaType", &d.media_type)?;
+        map.serialize_entry("size", &d.size)?;
+        map.serialize_entry("digest", &d.digest)?;
+        if let Some(urls) = &d.urls {
+            map.serialize_entry("urls", urls)?;
+        }
+        if let Some(annotations) = &d.annotations {
+            map.serialize_entry("annotations", annotations)?;
+        }
+        if let Some(platform) = &d.platform {
+            map.serialize_entry("platform", platform)?;
+        }
+        if let Some(artifact_type) = &d.artifact_type {
+            map.serialize_entry("artifactType", artifact_type)?;
+        }
+        if let Some(data) = &d.data {
+            map.serialize_entry("data", data)?;
+        }
+        for (k, v) in &d.extra {
+            map.serialize_entry(k, v)?;
+        }
+        map.end()
+    }
+}
+
+impl Serialize for ImageManifest {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let docker = self.media_type.as_deref() == Some(DOCKER_V2_MANIFEST_MEDIA_TYPE);
+        let len = 3
+            + usize::from(self.media_type.is_some())
+            + usize::from(self.annotations.is_some())
+            + usize::from(self.subject.is_some())
+            + self.extra.len();
+        let mut map = serializer.serialize_map(Some(len))?;
+        map.serialize_entry("schemaVersion", &self.schema_version)?;
+        if let Some(mt) = &self.media_type {
+            map.serialize_entry("mediaType", mt)?;
+        }
+        if docker {
+            map.serialize_entry("config", &DockerDescriptor(&self.config))?;
+            map.serialize_entry("layers", &DockerLayers(&self.layers))?;
+        } else {
+            map.serialize_entry("config", &self.config)?;
+            map.serialize_entry("layers", &self.layers)?;
+        }
+        if let Some(subject) = &self.subject {
+            if docker {
+                map.serialize_entry("subject", &DockerDescriptor(subject))?;
+            } else {
+                map.serialize_entry("subject", subject)?;
+            }
+        }
+        if let Some(annotations) = &self.annotations {
+            map.serialize_entry("annotations", annotations)?;
+        }
+        for (k, v) in &self.extra {
+            map.serialize_entry(k, v)?;
+        }
+        map.end()
+    }
+}
+
+struct DockerLayers<'a>(&'a [Descriptor]);
+
+impl Serialize for DockerLayers<'_> {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
+        for layer in self.0 {
+            seq.serialize_element(&DockerDescriptor(layer))?;
+        }
+        seq.end()
+    }
 }
 
 impl ImageManifest {
@@ -400,7 +508,9 @@ impl ImageManifest {
             target_media_type,
             OCI_MANIFEST_MEDIA_TYPE | DOCKER_V2_MANIFEST_MEDIA_TYPE
         ) {
-            return Err(Error::UnsupportedManifestType(target_media_type.to_string()));
+            return Err(Error::UnsupportedManifestType(
+                target_media_type.to_string(),
+            ));
         }
         let mut out = self.clone();
         out.media_type = Some(target_media_type.to_string());
@@ -499,11 +609,11 @@ impl ImageIndex {
     /// `std::env::consts::ARCH`).
     pub fn select_instance(&self, platform: Option<&Platform>) -> Result<usize> {
         let requested = platform.cloned().unwrap_or_else(host_platform);
-        if let Some(idx) = self.manifests.iter().position(|d| {
-            d.platform
-                .as_ref()
-                .is_some_and(|p| p.matches(&requested))
-        }) {
+        if let Some(idx) = self
+            .manifests
+            .iter()
+            .position(|d| d.platform.as_ref().is_some_and(|p| p.matches(&requested)))
+        {
             return Ok(idx);
         }
         // Single unplatformed manifest: a reasonable fallback.
@@ -556,7 +666,9 @@ impl ImageIndex {
             target_media_type,
             OCI_INDEX_MEDIA_TYPE | DOCKER_V2_LIST_MEDIA_TYPE
         ) {
-            return Err(Error::UnsupportedManifestType(target_media_type.to_string()));
+            return Err(Error::UnsupportedManifestType(
+                target_media_type.to_string(),
+            ));
         }
         let mut out = self.clone();
         out.media_type = Some(target_media_type.to_string());
@@ -601,24 +713,67 @@ fn is_false(b: &bool) -> bool {
 }
 
 /// The inner `config` object of an image configuration (container settings).
+///
+/// OCI/Docker image configs use capitalized field names (`Env`, `Labels`,
+/// `Cmd`, `WorkingDir`, ...); lowercase aliases are accepted when reading.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
-#[serde(rename_all = "camelCase")]
 pub struct ContainerConfig {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "Env",
+        alias = "env",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub env: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "Labels",
+        alias = "labels",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub labels: Option<BTreeMap<String, String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "Cmd",
+        alias = "cmd",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub cmd: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "Entrypoint",
+        alias = "entrypoint",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub entrypoint: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "User",
+        alias = "user",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub user: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "WorkingDir",
+        alias = "workingDir",
+        alias = "working_dir",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub working_dir: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "Image",
+        alias = "image",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub image: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "Shell",
+        alias = "shell",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub shell: Option<Vec<String>>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
@@ -639,15 +794,27 @@ pub struct ImageConfig {
     pub variant: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config: Option<ContainerConfig>,
-    #[serde(default, rename = "docker_version", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "docker_version",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub docker_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rootfs: Option<RootFs>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub history: Vec<History>,
-    #[serde(default, rename = "os.version", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "os.version",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub os_version: Option<String>,
-    #[serde(default, rename = "os.features", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "os.features",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub os_features: Option<Vec<String>>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
@@ -707,9 +874,8 @@ impl RawManifest {
     /// fields via [`detect_media_type`]. Empty `media_type` is treated as
     /// absent.
     pub fn new(bytes: Vec<u8>, media_type: Option<&str>) -> Result<Self> {
-        let value: Value = serde_json::from_slice(&bytes).map_err(|e| {
-            Error::InvalidManifest(format!("manifest is not valid JSON: {e}"))
-        })?;
+        let value: Value = serde_json::from_slice(&bytes)
+            .map_err(|e| Error::InvalidManifest(format!("manifest is not valid JSON: {e}")))?;
         if !value.is_object() {
             return Err(Error::InvalidManifest(
                 "manifest JSON must be an object".into(),
@@ -737,6 +903,21 @@ impl RawManifest {
         Self::new(bytes, media_type)
     }
 
+    /// Effective manifest media type.
+    pub fn media_type(&self) -> &str {
+        &self.media_type
+    }
+
+    /// Original manifest bytes.
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// Parsed JSON value of the manifest.
+    pub fn value(&self) -> &Value {
+        &self.value
+    }
+
     /// Manifest format classification.
     pub fn kind(&self) -> ManifestKind {
         match self.media_type.as_str() {
@@ -759,28 +940,26 @@ impl RawManifest {
     pub fn as_image_manifest(&self) -> Result<ImageManifest> {
         match self.kind() {
             ManifestKind::OciManifest | ManifestKind::DockerV2Manifest => {
-                serde_json::from_value(self.value.clone()).map_err(|e| {
-                    Error::InvalidManifest(format!("decoding image manifest: {e}"))
-                })
+                serde_json::from_value(self.value.clone())
+                    .map_err(|e| Error::InvalidManifest(format!("decoding image manifest: {e}")))
             }
-            ManifestKind::OciIndex | ManifestKind::DockerV2List => Err(
-                Error::UnsupportedManifestType(format!(
+            ManifestKind::OciIndex | ManifestKind::DockerV2List => {
+                Err(Error::UnsupportedManifestType(format!(
                     "{} is a manifest list/index, not an image manifest",
                     self.media_type
-                )),
-            ),
-            ManifestKind::DockerV1 | ManifestKind::DockerV1Signed => Err(
-                Error::UnsupportedManifestType(format!(
+                )))
+            }
+            ManifestKind::DockerV1 | ManifestKind::DockerV1Signed => {
+                Err(Error::UnsupportedManifestType(format!(
                     "{} (Docker schema 1) is not supported for this operation",
                     self.media_type
-                )),
-            ),
+                )))
+            }
             ManifestKind::Unknown => {
                 // Be permissive: if the fields look like an image manifest,
                 // parse them.
-                serde_json::from_value(self.value.clone()).map_err(|e| {
-                    Error::InvalidManifest(format!("decoding image manifest: {e}"))
-                })
+                serde_json::from_value(self.value.clone())
+                    .map_err(|e| Error::InvalidManifest(format!("decoding image manifest: {e}")))
             }
         }
     }
@@ -789,13 +968,11 @@ impl RawManifest {
     pub fn as_index(&self) -> Result<ImageIndex> {
         match self.kind() {
             ManifestKind::OciIndex | ManifestKind::DockerV2List => {
-                serde_json::from_value(self.value.clone()).map_err(|e| {
-                    Error::InvalidManifest(format!("decoding manifest index: {e}"))
-                })
+                serde_json::from_value(self.value.clone())
+                    .map_err(|e| Error::InvalidManifest(format!("decoding manifest index: {e}")))
             }
-            ManifestKind::Unknown => serde_json::from_value(self.value.clone()).map_err(|e| {
-                Error::InvalidManifest(format!("decoding manifest index: {e}"))
-            }),
+            ManifestKind::Unknown => serde_json::from_value(self.value.clone())
+                .map_err(|e| Error::InvalidManifest(format!("decoding manifest index: {e}"))),
             _ => Err(Error::UnsupportedManifestType(format!(
                 "{} is an image manifest, not an index",
                 self.media_type
@@ -884,12 +1061,12 @@ impl RawManifest {
                 let index = self.as_index()?;
                 index.convert_to(target_media_type)?.to_raw()
             }
-            ManifestKind::DockerV1 | ManifestKind::DockerV1Signed => Err(
-                Error::UnsupportedManifestType(format!(
+            ManifestKind::DockerV1 | ManifestKind::DockerV1Signed => {
+                Err(Error::UnsupportedManifestType(format!(
                     "cannot convert Docker schema 1 manifest ({}); schema 1 is not supported",
                     self.media_type
-                )),
-            ),
+                )))
+            }
             ManifestKind::Unknown => {
                 // Try image manifest first, then index.
                 if let Ok(manifest) = self.as_image_manifest() {
@@ -923,7 +1100,9 @@ pub fn manifest_digest_auto(
 ) -> Result<Digest> {
     let algorithm = match override_algorithm {
         Some(a) => a,
-        None => config_digest.map(Digest::algorithm).unwrap_or(Algorithm::Sha256),
+        None => config_digest
+            .map(Digest::algorithm)
+            .unwrap_or(Algorithm::Sha256),
     };
     manifest_digest(bytes, algorithm)
 }
@@ -932,9 +1111,8 @@ pub fn manifest_digest_auto(
 /// verify (as `containers/image` does) that the payload describes the same
 /// manifest fields as the outer JSON (ignoring `signatures`).
 fn schema1_signed_payload(manifest: &[u8]) -> Result<Vec<u8>> {
-    let value: Value = serde_json::from_slice(manifest).map_err(|e| {
-        Error::InvalidManifest(format!("invalid schema 1 manifest JSON: {e}"))
-    })?;
+    let value: Value = serde_json::from_slice(manifest)
+        .map_err(|e| Error::InvalidManifest(format!("invalid schema 1 manifest JSON: {e}")))?;
     let obj = value
         .as_object()
         .ok_or_else(|| Error::InvalidManifest("schema 1 manifest is not an object".into()))?;
@@ -942,9 +1120,7 @@ fn schema1_signed_payload(manifest: &[u8]) -> Result<Vec<u8>> {
         .get("signatures")
         .and_then(Value::as_array)
         .ok_or_else(|| {
-            Error::InvalidManifest(
-                "schema 1 manifest signatures field is not an array".into(),
-            )
+            Error::InvalidManifest("schema 1 manifest signatures field is not an array".into())
         })?;
     let mut payload: Option<Vec<u8>> = None;
     for signature in signatures {
@@ -963,9 +1139,7 @@ fn schema1_signed_payload(manifest: &[u8]) -> Result<Vec<u8>> {
             .get("formatLength")
             .and_then(Value::as_u64)
             .ok_or_else(|| {
-                Error::InvalidManifest(
-                    "schema 1 protected header missing formatLength".into(),
-                )
+                Error::InvalidManifest("schema 1 protected header missing formatLength".into())
             })? as usize;
         let format_tail = header
             .get("formatTail")
@@ -973,9 +1147,8 @@ fn schema1_signed_payload(manifest: &[u8]) -> Result<Vec<u8>> {
             .ok_or_else(|| {
                 Error::InvalidManifest("schema 1 protected header missing formatTail".into())
             })?;
-        let format_tail = decode_base64url(format_tail).map_err(|e| {
-            Error::InvalidManifest(format!("decoding schema 1 formatTail: {e}"))
-        })?;
+        let format_tail = decode_base64url(format_tail)
+            .map_err(|e| Error::InvalidManifest(format!("decoding schema 1 formatTail: {e}")))?;
         if format_length > manifest.len() {
             return Err(Error::InvalidManifest(
                 "schema 1 formatLength is larger than the manifest".into(),
@@ -1063,7 +1236,10 @@ pub fn convert_layer_media_type(media_type: &str, target_manifest_media_type: &s
     }
 }
 
-fn convert_manifest_descriptor_media_type(media_type: &str, target_index_media_type: &str) -> String {
+fn convert_manifest_descriptor_media_type(
+    media_type: &str,
+    target_index_media_type: &str,
+) -> String {
     match target_index_media_type {
         OCI_INDEX_MEDIA_TYPE => match media_type {
             DOCKER_V2_MANIFEST_MEDIA_TYPE => OCI_MANIFEST_MEDIA_TYPE.to_string(),
@@ -1108,26 +1284,23 @@ mod tests {
         assert_eq!(cfg.created.as_deref(), Some("2024-01-01T00:00:00Z"));
         assert_eq!(cfg.docker_version.as_deref(), Some("24.0.0"));
         assert_eq!(cfg.env(), &["PATH=/usr/bin"]);
-        assert_eq!(cfg.labels().unwrap().get("org.example.label").unwrap(), "value");
+        assert_eq!(
+            cfg.labels().unwrap().get("org.example.label").unwrap(),
+            "value"
+        );
     }
 
     #[test]
     fn detect_media_types() {
         let oci = br#"{"schemaVersion":2,"config":{"mediaType":"application/vnd.oci.image.config.v1+json"},"layers":[]}"#;
-        assert_eq!(
-            detect_media_type(oci).unwrap(),
-            OCI_MANIFEST_MEDIA_TYPE
-        );
+        assert_eq!(detect_media_type(oci).unwrap(), OCI_MANIFEST_MEDIA_TYPE);
         let docker = br#"{"schemaVersion":2,"config":{"mediaType":"application/vnd.docker.container.image.v1+json"},"layers":[]}"#;
         assert_eq!(
             detect_media_type(docker).unwrap(),
             DOCKER_V2_MANIFEST_MEDIA_TYPE
         );
         let index = br#"{"schemaVersion":2,"manifests":[]}"#;
-        assert_eq!(
-            detect_media_type(index).unwrap(),
-            OCI_MANIFEST_MEDIA_TYPE
-        );
+        assert_eq!(detect_media_type(index).unwrap(), OCI_MANIFEST_MEDIA_TYPE);
         let index = br#"{"schemaVersion":2,"manifests":[{"mediaType":"x"}]}"#;
         assert_eq!(detect_media_type(index).unwrap(), OCI_INDEX_MEDIA_TYPE);
         let v1 = br#"{"schemaVersion":1,"fsLayers":[],"history":[]}"#;
@@ -1209,7 +1382,12 @@ mod tests {
             DOCKER_V2_LAYER_UNCOMPRESSED_MEDIA_TYPE
         );
         assert_eq!(
-            docker.layers[0].annotations.as_ref().unwrap().get("k").unwrap(),
+            docker.layers[0]
+                .annotations
+                .as_ref()
+                .unwrap()
+                .get("k")
+                .unwrap(),
             "v"
         );
         assert_eq!(
@@ -1240,34 +1418,36 @@ mod tests {
 
     #[test]
     fn platform_selection() {
-        let mut p_amd = Descriptor::new(
-            OCI_MANIFEST_MEDIA_TYPE,
-            Digest::from_bytes(b"amd"),
-            10,
-        );
+        let mut p_amd = Descriptor::new(OCI_MANIFEST_MEDIA_TYPE, Digest::from_bytes(b"amd"), 10);
         p_amd.platform = Some(Platform::new("linux", "amd64"));
-        let mut p_arm = Descriptor::new(
-            OCI_MANIFEST_MEDIA_TYPE,
-            Digest::from_bytes(b"arm"),
-            10,
-        );
+        let mut p_arm = Descriptor::new(OCI_MANIFEST_MEDIA_TYPE, Digest::from_bytes(b"arm"), 10);
         let mut p = Platform::new("linux", "arm64");
         p.variant = Some("v8".into());
         p_arm.platform = Some(p);
-        let mut p_win = Descriptor::new(
-            OCI_MANIFEST_MEDIA_TYPE,
-            Digest::from_bytes(b"win"),
-            10,
-        );
+        let mut p_win = Descriptor::new(OCI_MANIFEST_MEDIA_TYPE, Digest::from_bytes(b"win"), 10);
         p_win.platform = Some(Platform::new("windows", "amd64"));
         let index = ImageIndex::new_oci(vec![p_amd, p_arm, p_win]);
-        assert_eq!(index.select_instance(Some(&Platform::new("linux", "amd64"))).unwrap(), 0);
+        assert_eq!(
+            index
+                .select_instance(Some(&Platform::new("linux", "amd64")))
+                .unwrap(),
+            0
+        );
         let mut req = Platform::new("linux", "arm64");
         req.variant = Some("v8".into());
         assert_eq!(index.select_instance(Some(&req)).unwrap(), 1);
         // Variant ignored when not requested.
-        assert_eq!(index.select_instance(Some(&Platform::new("linux", "arm64"))).unwrap(), 1);
-        assert!(index.select_instance(Some(&Platform::new("darwin", "amd64"))).is_err());
+        assert_eq!(
+            index
+                .select_instance(Some(&Platform::new("linux", "arm64")))
+                .unwrap(),
+            1
+        );
+        assert!(
+            index
+                .select_instance(Some(&Platform::new("darwin", "amd64")))
+                .is_err()
+        );
     }
 
     #[test]
@@ -1286,8 +1466,14 @@ mod tests {
         assert!(index.find_ref_name("latest").is_some());
         let docker = raw.to_docker_v2s2().unwrap();
         let d_index = docker.as_index().unwrap();
-        assert_eq!(d_index.media_type.as_deref(), Some(DOCKER_V2_LIST_MEDIA_TYPE));
-        assert_eq!(d_index.manifests[0].media_type, DOCKER_V2_MANIFEST_MEDIA_TYPE);
+        assert_eq!(
+            d_index.media_type.as_deref(),
+            Some(DOCKER_V2_LIST_MEDIA_TYPE)
+        );
+        assert_eq!(
+            d_index.manifests[0].media_type,
+            DOCKER_V2_MANIFEST_MEDIA_TYPE
+        );
     }
 
     #[test]

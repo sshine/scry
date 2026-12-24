@@ -81,6 +81,24 @@ impl RegistryState {
             );
     }
 
+    pub fn tags(&self, repo: &str) -> Vec<String> {
+        let mut tags: Vec<String> = self
+            .inner
+            .lock()
+            .expect("lock")
+            .manifests
+            .get(repo)
+            .map(|m| {
+                m.keys()
+                    .filter(|k| !k.starts_with("sha256:") && !k.contains(':'))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        tags.sort();
+        tags
+    }
+
     pub fn blob(&self, digest: &str) -> Option<Vec<u8>> {
         self.inner.lock().expect("lock").blobs.get(digest).cloned()
     }
@@ -208,6 +226,19 @@ async fn read_request(socket: &mut TcpStream) -> std::io::Result<Option<Request>
             return Ok(None);
         }
         buf.extend_from_slice(&tmp[..n]);
+        // A TLS ClientHello (from the client's HTTPS probe before HTTP fallback)
+        // is not an HTTP request; closing the connection lets the client fall back.
+        if buf.len() >= 2 && buf[0] == 0x16 && buf[1] == 0x03 {
+            return Ok(None);
+        }
+        // If a client probes us with TLS (after our HTTPS-first fallback),
+        // this is not an HTTP request; close instead of waiting forever for
+        // '\r\n\r\n' that will never arrive.
+        if let Some(&first) = buf.first()
+            && !first.is_ascii_uppercase()
+        {
+            return Ok(None);
+        }
         if buf.len() > 1024 * 1024 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
@@ -321,12 +352,23 @@ async fn serve_connection(
             state.fail_next.lock().expect("lock").take()
         };
 
-        let (status, headers, body) = if let Some((status, code)) = fail {
+        let (status, mut headers, body) = if let Some((status, code)) = fail {
             error_response(status, &code, "injected failure")
         } else if let Some(resp) = check_auth(&state, &req, &addr) {
             resp
         } else {
             handle_request(&state, &req).await
+        };
+        let body = if req.method == "HEAD" {
+            if !headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+            {
+                headers.push(("Content-Length".into(), body.len().to_string()));
+            }
+            Vec::new()
+        } else {
+            body
         };
         write_response(&mut socket, status, &headers, &body).await?;
         if req
@@ -549,11 +591,31 @@ async fn handle_request(
             }
             "DELETE" => {
                 let mut inner = state.inner.lock().expect("lock");
-                let removed = inner
-                    .manifests
-                    .get_mut(&repo)
-                    .and_then(|m| m.remove(reference));
-                if removed.is_some() {
+                let removed = if let Some(map) = inner.manifests.get_mut(&repo) {
+                    let removed_digest = map
+                        .get(reference)
+                        .map(|(_, body)| crate::fixtures::sha256_digest(body))
+                        .or_else(|| reference.starts_with("sha256:").then(|| reference.to_string()));
+                    let direct = map.remove(reference).is_some();
+                    let mut removed_any = direct;
+                    if let Some(digest) = removed_digest {
+                        let doomed: Vec<String> = map
+                            .iter()
+                            .filter_map(|(key, (_, body))| {
+                                (key == &digest || crate::fixtures::sha256_digest(body) == digest)
+                                    .then(|| key.clone())
+                            })
+                            .collect();
+                        for key in doomed {
+                            map.remove(&key);
+                            removed_any = true;
+                        }
+                    }
+                    removed_any
+                } else {
+                    false
+                };
+                if removed {
                     drop(inner);
                     (202, Vec::new(), Vec::new())
                 } else {

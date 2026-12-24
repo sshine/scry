@@ -220,7 +220,9 @@ mod tests {
         let input = b"hello gzip layer data".repeat(100);
         for level in [None, Some(0), Some(1), Some(9)] {
             let compressed = compress_gzip(&input, level).unwrap();
-            assert!(compressed.len() < input.len());
+            if level != Some(0) {
+                assert!(compressed.len() < input.len());
+            }
             let out = decompress_gzip(&compressed).unwrap();
             assert_eq!(out, input);
         }
@@ -231,9 +233,15 @@ mod tests {
     #[test]
     fn zstd_roundtrip() {
         let input = b"hello zstd layer data".repeat(100);
-        for algo in [CompressionAlgorithm::Zstd, CompressionAlgorithm::ZstdChunked] {
+        for algo in [
+            CompressionAlgorithm::Zstd,
+            CompressionAlgorithm::ZstdChunked,
+        ] {
             let compressed = compress(&input, algo, None).unwrap();
-            assert_eq!(detect_compression(&compressed), Some(CompressionAlgorithm::Zstd));
+            assert_eq!(
+                detect_compression(&compressed),
+                Some(CompressionAlgorithm::Zstd)
+            );
             let out = decompress(&compressed, algo).unwrap();
             assert_eq!(out, input);
         }
@@ -271,7 +279,10 @@ mod tests {
 
     #[test]
     fn media_types() {
-        assert_eq!(oci_layer_media_type(None), "application/vnd.oci.image.layer.v1.tar");
+        assert_eq!(
+            oci_layer_media_type(None),
+            "application/vnd.oci.image.layer.v1.tar"
+        );
         assert_eq!(
             oci_layer_media_type(Some(CompressionAlgorithm::Gzip)),
             "application/vnd.oci.image.layer.v1.tar+gzip"
@@ -280,7 +291,10 @@ mod tests {
             oci_layer_media_type(Some(CompressionAlgorithm::ZstdChunked)),
             "application/vnd.oci.image.layer.v1.tar+zstd"
         );
-        assert_eq!(CompressionAlgorithm::parse("zstd:chunked").unwrap(), CompressionAlgorithm::ZstdChunked);
+        assert_eq!(
+            CompressionAlgorithm::parse("zstd:chunked").unwrap(),
+            CompressionAlgorithm::ZstdChunked
+        );
         assert!(CompressionAlgorithm::parse("lz4").is_err());
     }
 

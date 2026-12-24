@@ -1,8 +1,10 @@
 mod cli;
 mod commands;
+mod context;
 mod duration;
 mod error;
 mod inspect;
+mod policy_check;
 mod template;
 
 use clap::{CommandFactory, Parser};

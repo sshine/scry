@@ -103,10 +103,7 @@ mod tests {
         let e = Error::image_not_found("no descriptor found for reference \"x\"");
         assert!(e.is_not_found());
         assert_eq!(e.exit_code(), 2);
-        assert_eq!(
-            e.to_string(),
-            "no descriptor found for reference \"x\""
-        );
+        assert_eq!(e.to_string(), "no descriptor found for reference \"x\"");
     }
 
     #[test]

@@ -145,14 +145,32 @@ fn render_action(action: &str, ctx: &RenderContext<'_>, out: &mut String) -> Cli
         return Ok(());
     }
     let value = eval_expr(action, ctx)?;
-    match value {
-        Value::String(s) => out.push_str(&s),
-        Value::Null => {}
-        Value::Bool(b) => out.push_str(if b { "true" } else { "false" }),
-        Value::Number(n) => out.push_str(&n.to_string()),
-        other => out.push_str(&other.to_string()),
-    }
+    out.push_str(&go_sprint(&value));
     Ok(())
+}
+
+/// Approximates Go's `fmt.Sprint` formatting used by `text/template` for
+/// non-string values (slices print as `[a b]`, maps as `map[k:v]`).
+fn go_sprint(value: &Value) -> String {
+    match value {
+        Value::String(s) => s.clone(),
+        Value::Null => "<nil>".to_string(),
+        Value::Bool(b) => if *b { "true" } else { "false" }.to_string(),
+        Value::Number(n) => n.to_string(),
+        Value::Array(items) => {
+            let parts: Vec<String> = items.iter().map(go_sprint).collect();
+            format!("[{}]", parts.join(" "))
+        }
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            let parts: Vec<String> = keys
+                .into_iter()
+                .map(|k| format!("{k}:{}", go_sprint(&map[k])))
+                .collect();
+            format!("map[{}]", parts.join(" "))
+        }
+    }
 }
 
 fn eval_condition(cond: &str, ctx: &RenderContext<'_>) -> CliResult<bool> {

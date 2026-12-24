@@ -10,7 +10,7 @@ use sha2::{Digest as ShaDigest, Sha256, Sha512};
 use crate::error::{Error, Result};
 
 /// Supported digest algorithms.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Algorithm {
     Sha256,
     Sha512,
@@ -60,7 +60,7 @@ impl fmt::Display for Algorithm {
 }
 
 /// A validated content digest consisting of an algorithm and lower-case hex.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Digest {
     algorithm: Algorithm,
     hex: String,
@@ -76,17 +76,16 @@ impl Digest {
     pub fn compute(algorithm: Algorithm, bytes: &[u8]) -> Self {
         let raw = algorithm.hash(bytes);
         let hex = hex::encode(raw);
-        Self {
-            algorithm,
-            hex,
-        }
+        Self { algorithm, hex }
     }
 
     /// Parse a digest string such as `sha256:abcdef...`.
     pub fn parse(input: &str) -> Result<Self> {
-        let (algo, hex) = input
-            .split_once(':')
-            .ok_or_else(|| Error::Digest(format!("invalid digest {input:?}: missing algorithm prefix")))?;
+        let (algo, hex) = input.split_once(':').ok_or_else(|| {
+            Error::Digest(format!(
+                "invalid digest {input:?}: missing algorithm prefix"
+            ))
+        })?;
         if algo.is_empty() {
             return Err(Error::Digest(format!(
                 "invalid digest {input:?}: empty algorithm"
@@ -114,10 +113,7 @@ impl Digest {
                 hex.len()
             )));
         }
-        if !hex
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        {
+        if !hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
             return Err(Error::Digest(format!(
                 "invalid digest {input:?}: encoded value must be lower-case hexadecimal"
             )));

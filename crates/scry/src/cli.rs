@@ -314,6 +314,10 @@ pub struct RetryArgs {
 
 #[derive(Debug, Args)]
 pub struct CopyArgs {
+    /// path of the registry credentials file. Default is ${XDG_RUNTIME_DIR}/containers/auth.json
+    #[arg(long = "authfile", value_name = "string")]
+    pub authfile: Option<String>,
+
     #[command(flatten)]
     pub src: SrcImageArgs,
     #[command(flatten)]
@@ -611,6 +615,10 @@ pub struct GenerateSigstoreKeyArgs {
 
 #[derive(Debug, Args)]
 pub struct SyncArgs {
+    /// path of the registry credentials file. Default is ${XDG_RUNTIME_DIR}/containers/auth.json
+    #[arg(long = "authfile", value_name = "string")]
+    pub authfile: Option<String>,
+
     #[command(flatten)]
     pub src: SrcImageArgs,
     #[command(flatten)]
@@ -623,7 +631,7 @@ pub struct SyncArgs {
     pub all: bool,
 
     /// String to append to DESTINATION tags
-    #[arg(long = "append-suffix", value_name = "string")]
+    #[arg(long = "append-suffix", value_name = "string", default_value_t = String::new())]
     pub append_suffix: String,
 
     /// DESTINATION transport type

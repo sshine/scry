@@ -3692,8 +3692,9 @@ dependencies = [
 name = "scry-test-support"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "flate2",
  "hex",
- "serde",
  "serde_json",
  "sha2 0.11.3",
  "tar",

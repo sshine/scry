@@ -1,7 +1,6 @@
 # Compatibility contract
 
-`scry` implements the external interface of skopeo 1.25.x while identifying itself as `scry`
-in help and version output.
+`scry` implements the external interface of skopeo 1.25.x.
 
 ## Commands
 
@@ -92,6 +91,7 @@ defaults when the specific flag is absent); and old credential aliases
 ## Intentional deviations
 
 Documented in `README.md`:
+
 - `scry` names itself in usage and version messages rather than pretending to be `skopeo`.
 - Error wording may be clearer while preserving exit codes and `Error: ...` framing.
 - `containers-storage:` and the hidden experimental proxy are unsupported.

@@ -4,9 +4,7 @@ A small Rust drop-in replacement for [skopeo](https://github.com/podman-containe
 
 `scry` talks the same transport syntax and implements the same command-line
 interface as skopeo 1.25.x: copy, inspect, delete, list-tags, manifest-digest,
-login/logout, sign, verify, encrypt and synchronize container images. It is an
-independent implementation in Rust and identifies itself as `scry` in help and
-version output rather than pretending to be skopeo.
+login/logout, sign, verify, encrypt and synchronize container images.
 
 ## Usage
 

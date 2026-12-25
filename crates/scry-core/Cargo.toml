@@ -32,6 +32,11 @@ openssl.workspace = true
 async-trait.workspace = true
 rand = "0.10"
 
+# The static musl release binaries cannot dynamically link the host OpenSSL, so
+# those targets compile OpenSSL from source through openssl-sys instead.
+[target.'cfg(target_env = "musl")'.dependencies]
+openssl = { workspace = true, features = ["vendored"] }
+
 [dev-dependencies]
 tempfile.workspace = true
 serde_json.workspace = true

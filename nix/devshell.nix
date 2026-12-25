@@ -20,12 +20,18 @@
           pkgs.git
           pkgs.just
           pkgs.cargo-readme
+          pkgs.pkg-config
+          pkgs.openssl
         ];
 
         env = [
           {
             name = "RUST_BACKTRACE";
             value = "1";
+          }
+          {
+            name = "PKG_CONFIG_PATH";
+            value = "${pkgs.openssl.dev}/lib/pkgconfig";
           }
         ];
 

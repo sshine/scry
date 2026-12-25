@@ -10,10 +10,6 @@
 # the .sha256 assets rather than taken on faith. Systems absent from `hashes` do not get
 # the package, which is what keeps it off Darwin, since the release builds only Linux.
 #
-# The values below are lib.fakeHash on purpose: the first `nix build .#scry-bin`
-# fails with the real hash in the mismatch message, which is the intended way to fill
-# them in before the first tag exists. Replace both as soon as `just release-hashes`
-# can reach the published assets.
 { ... }:
 {
   perSystem =
@@ -27,8 +23,8 @@
       release = {
         version = "0.1.0";
         hashes = {
-          "x86_64-linux" = lib.fakeHash;
-          "aarch64-linux" = lib.fakeHash;
+          "x86_64-linux" = "sha256-ueA6aSNjc+aJEkybIU2TzQBpgsCmNgjOAZ7aPI5IeSA=";
+          "aarch64-linux" = "sha256-Mkd2d35zjXxFj5/7WgEzOPMiIarHcqX4dUMePXbUPdY=";
         };
       };
 
